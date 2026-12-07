@@ -6,6 +6,17 @@ from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_sc
 
 
 def evaluate_model(model, dataloader):
+    """Evaluate binary predictions and compute loss plus classification scores.
+
+    Args:
+        model: Trained PyTorch binary classifier, called for each input batch.
+        dataloader: Batches of feature and target tensors, typically from local
+            training data.
+
+    Returns:
+        Dictionary of mean loss, accuracy, precision, recall, and F1. Local
+        training uses these values to populate its returned metrics.
+    """
     model.eval()
     y_true = []
     y_pred = []

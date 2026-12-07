@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 
 @dataclass
 class DPEvent:
+    """Per-round privacy parameters recorded for monitoring and recovery."""
+
     round_id: int
     epsilon: float
     delta: float
@@ -20,6 +22,7 @@ class DifferentialPrivacyAccountant:
     """
 
     def __init__(self, epsilon_target: float, delta: float, clipping_norm: float, noise_multiplier: float = 1.0) -> None:
+        """Initialize privacy targets and an empty in-memory round history."""
         self.epsilon_target = epsilon_target
         self.delta = delta
         self.clipping_norm = clipping_norm
@@ -28,6 +31,11 @@ class DifferentialPrivacyAccountant:
         self.events: list[DPEvent] = []
 
     def register_round(self, round_id: int, client_count: int) -> None:
+        """Append one estimated privacy event after successful aggregation.
+
+        The coordinator passes the completed round and accepted-client count;
+        metrics can then be read by monitoring and checkpoint creation.
+        """
         self.rounds += 1
         epsilon = self.epsilon_target * (self.rounds / max(1, client_count))
         self.events.append(
@@ -41,6 +49,7 @@ class DifferentialPrivacyAccountant:
         )
 
     def current_metrics(self) -> dict[str, float | int]:
+        """Return rounded latest privacy values and total rounds for API output."""
         latest = self.events[-1] if self.events else DPEvent(0, self.epsilon_target, self.delta, self.noise_multiplier, self.clipping_norm)
         return {
             "epsilon": round(latest.epsilon, 6),

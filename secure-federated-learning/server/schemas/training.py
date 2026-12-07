@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class TrainingJoinRequest(BaseModel):
+    """Authenticated hospital and round identifiers for joining training."""
+
     model_config = ConfigDict(extra="forbid")
 
     client_id: str = Field(..., pattern=r"^hospital_\d{2}$")
@@ -13,6 +15,8 @@ class TrainingJoinRequest(BaseModel):
 
 
 class ModelUpdate(BaseModel):
+    """Validated model submission received by the training update endpoint."""
+
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     client_id: str = Field(..., pattern=r"^hospital_\d{2}$")
@@ -27,6 +31,8 @@ class ModelUpdate(BaseModel):
 
 
 class TrainingCompleteRequest(BaseModel):
+    """Hospital and round identifiers for the completion endpoint."""
+
     model_config = ConfigDict(extra="forbid")
 
     client_id: str = Field(..., pattern=r"^hospital_\d{2}$")

@@ -121,6 +121,12 @@ const state = {
 // ============================================================================
 
 let audioCtx = null;
+/**
+ * Synthesize a short UI sound using Web Audio when audio is enabled.
+ * @param {string} type Sound cue: beep, success, or alert.
+ * @returns {void} Creates and plays an oscillator; failures are debug-logged.
+ * @flow Called by UI actions and scenario handlers.
+ */
 function playSound(type) {
   if (!state.audioEnabled) return;
   try {
@@ -171,6 +177,13 @@ function playSound(type) {
 // 3. LOGGING SYSTEM
 // ============================================================================
 
+/**
+ * Add a timestamped entry to the in-memory audit stream and repaint it.
+ * @param {string} level Severity used for styling.
+ * @param {string} category Filter category.
+ * @param {string} message Event text from the caller.
+ * @returns {void} Updates state.logs and calls renderLogs for the terminal.
+ */
 function addLog(level, category, message) {
   const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19);
   const logEntry = { id: Date.now() + Math.random(), timestamp, level, category, message };
@@ -179,6 +192,11 @@ function addLog(level, category, message) {
   renderLogs();
 }
 
+/**
+ * Render state.logs after applying the selected category and search filters.
+ * @returns {void} Writes escaped event messages to the log terminal DOM.
+ * @flow Reads filter/search controls and calls escapeHtml for log text.
+ */
 function renderLogs() {
   const terminal = document.getElementById('logTerminal');
   const countBadge = document.getElementById('logEntryCount');
@@ -219,11 +237,17 @@ function renderLogs() {
   terminal.innerHTML = `<div class="scanline-overlay"></div>` + html;
 }
 
+/**
+ * Escape HTML metacharacters in a log message before inserting it as markup.
+ * @param {string} str Untrusted display text supplied by an event entry.
+ * @returns {string} Text safe for the rendered log message.
+ */
 function escapeHtml(str) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 // Initial seed logs
+/** Populate the initial simulator audit stream through the normal addLog path. */
 function seedInitialLogs() {
   addLog('SUCCESS', 'auth', 'TLS 1.3 socket server listening on 0.0.0.0:8443 (mTLS enforced)');
   addLog('INFO', 'auth', 'Root CA certificate ca.crt loaded and verified');
@@ -258,6 +282,10 @@ const serverNode = {
   status: 'ONLINE'
 };
 
+/**
+ * Find the topology canvas, attach resize/click handlers, and start animation.
+ * @returns {void} Initializes canvas state and schedules renderTopologyLoop.
+ */
 function initTopology() {
   canvas = document.getElementById('topologyCanvas');
   if (!canvas) return;
@@ -279,6 +307,11 @@ function initTopology() {
   requestAnimationFrame(renderTopologyLoop);
 }
 
+/**
+ * Resize the canvas for its displayed pixel ratio and recenter network nodes.
+ * @returns {void} Updates canvas dimensions and state/server node coordinates.
+ * @flow Called at startup, on window resize, and when the topology tab is shown.
+ */
 function resizeCanvas() {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
@@ -300,6 +333,11 @@ function resizeCanvas() {
 
 window.addEventListener('resize', resizeCanvas);
 
+/**
+ * Add one simulated server/client packet using current client status and layout.
+ * @returns {void} Appends an animation particle or returns if all clients dropped.
+ * @flow Called during topology initialization and when a particle reaches its target.
+ */
 function spawnParticle() {
   const activeClients = state.clients.filter(c => c.status !== 'DROPPED');
   if (activeClients.length === 0) return;
@@ -319,6 +357,11 @@ function spawnParticle() {
   });
 }
 
+/**
+ * Draw links, packet motion, client nodes, and server node for one animation frame.
+ * @returns {void} Paints the topology canvas and requests the next frame.
+ * @flow Uses state.clients/particles and delegates nodes to drawNode/drawServerNode.
+ */
 function renderTopologyLoop() {
   if (!canvas || !ctx) return;
   const rect = canvas.getBoundingClientRect();
@@ -392,6 +435,12 @@ function renderTopologyLoop() {
   requestAnimationFrame(renderTopologyLoop);
 }
 
+/**
+ * Paint the central server node and its labels at the supplied canvas position.
+ * @param {number} x Horizontal canvas coordinate.
+ * @param {number} y Vertical canvas coordinate.
+ * @returns {void} Draws directly through the initialized 2D context.
+ */
 function drawServerNode(x, y) {
   // Pulsing outer halo
   ctx.beginPath();
@@ -428,6 +477,13 @@ function drawServerNode(x, y) {
   ctx.fillText('TLS 1.3 • 192.168.1.10:8443', x, y + 42);
 }
 
+/**
+ * Draw one hospital node from its current client status and display metadata.
+ * @param {number} x Horizontal canvas coordinate.
+ * @param {number} y Vertical canvas coordinate.
+ * @param {object} client Client record from state.clients.
+ * @returns {void} Renders node, connection status, and anomaly label.
+ */
 function drawNode(x, y, client) {
   const isDropped = client.status === 'DROPPED';
   const isAnom = client.isAnomalous;
@@ -482,6 +538,11 @@ function drawNode(x, y, client) {
   }
 }
 
+/**
+ * Resolve a canvas click to a hospital or server and show its details/verification.
+ * @param {MouseEvent} e Browser click event with client-space pointer coordinates.
+ * @returns {void} Calls showClientDetailsAlert or appends a server audit log.
+ */
 function handleCanvasClick(e) {
   const rect = canvas.getBoundingClientRect();
   const clickX = e.clientX - rect.left;
@@ -504,6 +565,11 @@ function handleCanvasClick(e) {
   }
 }
 
+/**
+ * Display the selected client record's identity and training state in an alert.
+ * @param {object} client The state.clients entry selected by the canvas handler.
+ * @returns {void} Presents a formatted summary to the browser user.
+ */
 function showClientDetailsAlert(client) {
   const msg = `
 Client ID: ${client.id}
@@ -529,6 +595,10 @@ document.getElementById('recenterTopoBtn')?.addEventListener('click', () => {
 // 5. CLIENT CARDS RENDERER
 // ============================================================================
 
+/**
+ * Render current simulated/remote client records into the dashboard card list.
+ * @returns {void} Replaces the cards container contents; no-op when absent.
+ */
 function renderClientCards() {
   const container = document.getElementById('clientCardsContainer');
   if (!container) return;
@@ -579,6 +649,11 @@ function renderClientCards() {
 
 let accuracyChart, anomalyChart, dpChart;
 
+/**
+ * Construct accuracy/F1, anomaly, and privacy charts when their canvases exist.
+ * @returns {void} Stores Chart.js instances for subsequent scenario updates.
+ * @flow Reads the initial dashboard metric series and creates updatable charts.
+ */
 function initCharts() {
   // Chart 1: Global Model Accuracy & F1
   const ctxAcc = document.getElementById('accuracyChart')?.getContext('2d');
@@ -656,6 +731,7 @@ function initCharts() {
           legend: { display: false },
           tooltip: {
             callbacks: {
+              // Chart.js callback annotates the anomalous bar in its tooltip.
               afterLabel: function(context) {
                 if (context.dataIndex === 2) return '⚠ EXCEEDS BYZANTINE THRESHOLD (0.80)';
                 return 'Normal update';
@@ -723,6 +799,12 @@ function initCharts() {
 // ============================================================================
 
 /**
+ * Run the dashboard's fixed-weight neural-network forward pass.
+ *
+ * Input values come from the eight clinical feature sliders; they are normalized
+ * with SCALER, evaluated against WEIGHTS_ROUND4, and displayed with risk and
+ * feature-contribution summaries. Slider listeners call this function directly.
+ *
  * Exact mathematical forward pass matching the server's PyTorch model:
  * Input (8) -> Linear(8, 16) + ReLU -> Linear(16, 8) + ReLU -> Linear(8, 1) + Sigmoid
  * Scaled with PIMA Diabetes dataset statistics.
@@ -747,6 +829,11 @@ const WEIGHTS_ROUND4 = {
   b2: -0.65
 };
 
+/**
+ * Read the eight feature sliders, compute risk with the demo MLP, and update UI.
+ * @returns {void} Updates slider labels, probability/risk styling, and contributions.
+ * @flow Uses SCALER/WEIGHTS_ROUND4; invoked by slider and sample-preset handlers.
+ */
 function runDiabetesInference() {
   const preg = parseFloat(document.getElementById('sliderPreg').value);
   const gluc = parseFloat(document.getElementById('sliderGlucose').value);
@@ -905,6 +992,7 @@ document.getElementById('resetMaskBtn')?.addEventListener('click', () => {
   playSound('beep');
 });
 
+/** Emit the selected masking-stage narration to the shared audit log. */
 function updateMaskDisplay() {
   const curr = maskSteps[maskStepIndex];
   addLog('CRYPTO', 'crypto', `[SEC-AGG] ${curr.title}: ${curr.narration}`);
@@ -921,6 +1009,11 @@ document.getElementById('dpNoiseSlider')?.addEventListener('input', (e) => {
   recomputeDP();
 });
 
+/**
+ * Recalculate the displayed illustrative epsilon from the two DP sliders.
+ * @returns {void} Updates the computed-epsilon and KPI text nodes.
+ * @flow Triggered by clipping/noise slider listeners; uses the fixed demo rounds/q.
+ */
 function recomputeDP() {
   const clip = parseFloat(document.getElementById('dpClipSlider').value);
   const sigma = parseFloat(document.getElementById('dpNoiseSlider').value);
@@ -938,6 +1031,12 @@ function recomputeDP() {
 // 9. VIVA & DEMO SCENARIO RUNNER (ALL 6 MANDATORY PROJECT SCENARIOS)
 // ============================================================================
 
+/**
+ * Render a scenario title and its supplied explanation bullets into the panel.
+ * @param {string} title Scenario heading supplied by the active scenario.
+ * @param {string[]} items Narration lines describing its observed flow.
+ * @returns {void} Replaces the narration box contents when the target exists.
+ */
 function setNarration(title, items) {
   const box = document.getElementById('scenarioNarrationBox');
   if (!box) return;
@@ -948,6 +1047,12 @@ function setNarration(title, items) {
   box.innerHTML = html;
 }
 
+/**
+ * Run one of six local demonstration scenarios selected by its numeric ID.
+ * @param {number} scenId Scenario selector from the dashboard's button handlers.
+ * @returns {void} Mutates simulator state, logs events, and updates narration/UI.
+ * @flow Uses renderClientCards, chart instances, addLog, setNarration, and playSound.
+ */
 window.runScenario = function(scenId) {
   playSound('beep');
   
@@ -1350,6 +1455,12 @@ const OPENFL_REFRESH_INTERVAL = 10000;
 let livePollTimer = null;
 let livePollInFlight = false;
 
+/**
+ * Set a monitoring text node when the requested element is present.
+ * @param {string} id Dashboard element ID.
+ * @param {string} value Already formatted text from a response renderer.
+ * @returns {void} Updates textContent only; it does not interpret HTML.
+ */
 function setOpenFLText(id, value) {
   const element = document.getElementById(id);
   if (element) {
@@ -1357,10 +1468,21 @@ function setOpenFLText(id, value) {
   }
 }
 
+/**
+ * Convert a nullable OpenFL field to display text or its supplied fallback.
+ * @param {*} value API field value.
+ * @param {string} fallback Text used for null, undefined, or empty values.
+ * @returns {string} String representation for a monitoring panel.
+ */
 function formatOpenFLValue(value, fallback = 'Unknown') {
   return value === null || value === undefined || value === '' ? fallback : String(value);
 }
 
+/**
+ * Format a timestamp from the monitoring API, identifying absent/invalid values.
+ * @param {*} value Timestamp field from an OpenFL response.
+ * @returns {string} Localized date, Unknown, or Invalid timestamp.
+ */
 function formatOpenFLTimestamp(value) {
   if (typeof value !== 'string' || value.length === 0) {
     return 'Unknown';
@@ -1369,6 +1491,13 @@ function formatOpenFLTimestamp(value) {
   return Number.isNaN(parsed.getTime()) ? 'Invalid timestamp' : parsed.toLocaleString();
 }
 
+/**
+ * Populate a list of safe text-only OpenFL values or its empty-state message.
+ * @param {string} id Target list element ID.
+ * @param {Array} values Values from a validated API response.
+ * @param {string} emptyText Message when no list values are available.
+ * @returns {void} Replaces children using textContent to display each value.
+ */
 function renderOpenFLList(id, values, emptyText) {
   const element = document.getElementById(id);
   if (!element) return;
@@ -1385,6 +1514,12 @@ function renderOpenFLList(id, values, emptyText) {
   });
 }
 
+/**
+ * Validate and render the OpenFL workspace status response.
+ * @param {object} payload JSON returned by GET /monitoring/openfl.
+ * @returns {void} Writes status, collaborators, checkpoints, and limitations.
+ * @flow Called by refreshOpenFLMonitoring; malformed payloads are thrown to its catch.
+ */
 function renderOpenFLMonitoring(payload) {
   if (
     !payload ||
@@ -1426,6 +1561,11 @@ function renderOpenFLMonitoring(payload) {
   document.getElementById('openflMonitoringError')?.classList.add('hidden');
 }
 
+/**
+ * Show an OpenFL status error while retaining whether prior data may be stale.
+ * @param {string} message Error text created by the refresh failure handler.
+ * @returns {void} Updates the source label and visible error element.
+ */
 function renderOpenFLUnavailable(message) {
   setOpenFLText(
     'openflMonitoringSource',
@@ -1438,6 +1578,12 @@ function renderOpenFLUnavailable(message) {
   }
 }
 
+/**
+ * Validate and render verified OpenFL scalar metrics and their limitations.
+ * @param {object} payload JSON returned by GET /monitoring/openfl/metrics.
+ * @returns {void} Updates metric labels, result list, source, and error state.
+ * @flow Called by refreshOpenFLMetrics; malformed payloads flow to its catch.
+ */
 function renderOpenFLMetrics(payload) {
   if (
     !payload ||
@@ -1499,6 +1645,11 @@ function renderOpenFLMetrics(payload) {
   document.getElementById('openflMetricsError')?.classList.add('hidden');
 }
 
+/**
+ * Show an OpenFL metrics error and indicate whether the display may be stale.
+ * @param {string} message Error text generated by the metrics refresh handler.
+ * @returns {void} Updates the source label and visible metrics error.
+ */
 function renderOpenFLMetricsUnavailable(message) {
   setOpenFLText(
     'openflMetricsSource',
@@ -1511,6 +1662,12 @@ function renderOpenFLMetricsUnavailable(message) {
   }
 }
 
+/**
+ * Fetch OpenFL metric data when live mode and refresh timing allow.
+ * @param {boolean} force Bypass the refresh interval when true.
+ * @returns {Promise<void>} Fetches/decodes JSON and renders success or fallback.
+ * @flow Calls renderOpenFLMetrics or renderOpenFLMetricsUnavailable.
+ */
 async function refreshOpenFLMetrics(force = false) {
   if (
     state.mode !== 'live' ||
@@ -1541,6 +1698,12 @@ async function refreshOpenFLMetrics(force = false) {
   }
 }
 
+/**
+ * Fetch OpenFL workspace status with in-flight and interval guards.
+ * @param {boolean} force Bypass the refresh interval when true.
+ * @returns {Promise<void>} Updates the monitoring panel and last-observed time.
+ * @flow Calls renderOpenFLMonitoring or renderOpenFLUnavailable.
+ */
 async function refreshOpenFLMonitoring(force = false) {
   if (state.mode !== 'live' || livePollInFlight || (!force && Date.now() < state.openfl.nextRefreshAt)) {
     return;
@@ -1567,6 +1730,12 @@ async function refreshOpenFLMonitoring(force = false) {
   }
 }
 
+/**
+ * Normalize supported server client response shapes to a client array.
+ * @param {*} payload JSON response from the live clients endpoint.
+ * @returns {Array|null} Client records, or null for an unrecognized shape.
+ * @flow Consumed by syncLiveClients before local dashboard state is updated.
+ */
 function extractLiveClients(payload) {
   if (Array.isArray(payload)) {
     return payload;
@@ -1579,6 +1748,12 @@ function extractLiveClients(payload) {
   return null;
 }
 
+/**
+ * Copy recognized remote status/sample fields onto matching local client cards.
+ * @param {*} payload Response body from GET /monitoring/clients.
+ * @returns {boolean} False for an unsupported shape, otherwise rerenders cards.
+ * @flow Calls extractLiveClients and renderClientCards; ignores unknown clients.
+ */
 function syncLiveClients(payload) {
   const remoteClients = extractLiveClients(payload);
   if (!remoteClients) {
@@ -1611,6 +1786,11 @@ function syncLiveClients(payload) {
   return true;
 }
 
+/**
+ * Poll current training status and clients, then schedule the next live refresh.
+ * @returns {Promise<void>} Updates dashboard state from FastAPI JSON responses.
+ * @flow Calls status/client endpoints and sync helpers; stops when mode changes.
+ */
 async function pollLiveServer() {
   if (state.mode !== 'live') return;
 

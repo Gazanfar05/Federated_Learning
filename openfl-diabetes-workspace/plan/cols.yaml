@@ -1,4 +1,5 @@
 collaborators:
+# OpenFL collaborators to instantiate; each identifier must match plan/data.yaml.
 - hospital_01
 - hospital_02
 - hospital_03

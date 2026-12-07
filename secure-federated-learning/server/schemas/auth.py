@@ -4,6 +4,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ClientRegistration(BaseModel):
+    """Validated request body for hospital registration."""
+
     model_config = ConfigDict(extra="forbid")
 
     client_id: str = Field(..., pattern=r"^hospital_\d{2}$")
@@ -11,6 +13,8 @@ class ClientRegistration(BaseModel):
 
 
 class ClientHeartbeat(BaseModel):
+    """Validated client identity/status fields submitted for a heartbeat."""
+
     model_config = ConfigDict(extra="forbid")
 
     client_id: str = Field(..., pattern=r"^hospital_\d{2}$")

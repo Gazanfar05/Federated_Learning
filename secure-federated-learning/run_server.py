@@ -6,6 +6,7 @@ import uvicorn
 from server.config import settings
 
 
+# Build Uvicorn options from settings and enable mutual TLS when configured.
 if __name__ == "__main__":
     server_options = {
         "host": settings.server_host,

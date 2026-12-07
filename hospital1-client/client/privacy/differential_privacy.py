@@ -4,7 +4,19 @@ import numpy as np
 
 
 def add_gaussian_noise(update, noise_multiplier: float = 0.5, delta: float = 1e-5):
-    """Add Gaussian noise to a flat update in-place and return accompanied privacy metadata."""
+    """Add independent Gaussian noise and return a privacy metadata summary.
+
+    Args:
+        update: Numeric vector/array or mapping of parameter names to values,
+            typically produced by local training.
+        noise_multiplier: Standard deviation used for each generated noise
+            element; non-positive values leave the original update unchanged.
+        delta: Delta value copied into metadata (no accountant computes epsilon).
+
+    Returns:
+        ``(noisy_update, metadata)``; the coordinator can pass the update through
+        clipping/transport. This helper is not currently used by that flow.
+    """
     if noise_multiplier <= 0:
         return update, {"epsilon": None, "delta": delta, "noise_multiplier": noise_multiplier, "noise_added": False}
 

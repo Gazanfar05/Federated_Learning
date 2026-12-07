@@ -22,9 +22,16 @@ class OpenFLMonitor:
     )
 
     def __init__(self, workspace_dir: Path | str) -> None:
+        """Store the workspace root from application configuration."""
         self.workspace_dir = Path(workspace_dir).expanduser().resolve()
 
     def inspect(self) -> dict[str, Any]:
+        """Report configured collaborators, rounds, and observed artifacts.
+
+        Workspace files come from the configured OpenFL directory; safe path and
+        parser helpers populate a bounded status object returned by the monitoring
+        API, without claiming that files prove a live federation.
+        """
         observed_at = datetime.now(timezone.utc).isoformat()
         base = {
             "integration_available": False,
@@ -86,6 +93,7 @@ class OpenFLMonitor:
         return base
 
     def _safe_child(self, relative_path: Path) -> Path | None:
+        """Resolve a workspace-relative artifact only when it stays in the root."""
         candidate = (self.workspace_dir / relative_path).resolve()
         try:
             candidate.relative_to(self.workspace_dir)
@@ -94,6 +102,7 @@ class OpenFLMonitor:
         return candidate
 
     def _read_text(self, relative_path: Path, limitations: list[str]) -> str | None:
+        """Read one safe UTF-8 config file and record missing/read failures."""
         path = self._safe_child(relative_path)
         if path is None:
             limitations.append("Configured OpenFL path is invalid.")
@@ -108,6 +117,7 @@ class OpenFLMonitor:
 
     @staticmethod
     def _parse_collaborators(text: str | None) -> list[str] | None:
+        """Extract collaborator names from the plan's collaborators section."""
         if text is None or "collaborators:" not in text:
             return None
         section = text.split("collaborators:", 1)[1]
@@ -122,6 +132,7 @@ class OpenFLMonitor:
 
     @staticmethod
     def _parse_rounds(text: str | None) -> int | None:
+        """Extract the configured rounds-to-train integer from plan text."""
         if text is None:
             return None
         match = _ROUND_PATTERN.search(text)
@@ -129,10 +140,12 @@ class OpenFLMonitor:
 
     @staticmethod
     def _parse_data_mapping(text: str) -> dict[str, str]:
+        """Parse collaborator-to-dataset mapping rows from configured data text."""
         return {match.group(1): match.group(2) for match in _DATA_MAPPING_PATTERN.finditer(text)}
 
     @staticmethod
     def _database_is_readable(path: Path) -> bool:
+        """Probe database readability with a query-only SQLite connection."""
         uri = f"file:{path.as_posix()}?mode=ro"
         try:
             with sqlite3.connect(uri, uri=True, timeout=1) as connection:

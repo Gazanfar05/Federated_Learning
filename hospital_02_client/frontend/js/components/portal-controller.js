@@ -12,7 +12,14 @@ import {
 import { renderLineChart, renderStackedBars } from "./charts.js";
 import { createElement, formatTimestamp } from "../utils/dom.js";
 
+/** Coordinate API loading and DOM rendering for the reporting portal. */
 export class PortalController {
+  /**
+   * @param {Hospital02ApiService} apiService Routes requests to central/local endpoints.
+   * @param {object} settings Initial browser settings from loadSettings.
+   * @returns {PortalController} A controller holding API state and fixed dashboard DOM targets.
+   * init calls refreshAll after the browser event handlers have been connected.
+   */
   constructor(apiService, settings) {
     this.api = apiService;
     this.settings = settings;
@@ -33,12 +40,21 @@ export class PortalController {
     };
   }
 
+  /**
+   * Apply saved settings to both controller state and its API service.
+   * @param {object} nextSettings Values supplied by the settings form.
+   * @returns {void} Updates freshness display after updating the API base URLs/timeouts.
+   */
   updateSettings(nextSettings) {
     this.settings = nextSettings;
     this.api.updateSettings(nextSettings);
     this.updateStaleBadge();
   }
 
+  /**
+   * Render whether the last successful overview refresh is absent, fresh, or stale.
+   * @returns {void} Uses lastUpdatedMs and settings.staleDataMs; called after refreshes and settings changes.
+   */
   updateStaleBadge() {
     if (!this.lastUpdatedMs) {
       renderStaleBadge(this.nodes.staleBadge, "No data loaded", "badge badge-neutral");
@@ -54,6 +70,11 @@ export class PortalController {
     renderStaleBadge(this.nodes.staleBadge, `Fresh (${Math.floor(ageMs / 1000)}s)`, "badge badge-ok");
   }
 
+  /**
+   * Fetch central status/model/client data plus local evaluation and validation history.
+   * @returns {Promise<void>} Renders overview cards, latest evaluation, and history into captured nodes.
+   * API errors become explanatory UI states; a completed refresh records the freshness timestamp.
+   */
   async refreshOverview() {
     renderLoading(this.nodes.overviewGrid, "Loading core status...");
     renderLoading(this.nodes.latestEvalBlock, "Loading latest evaluation...");
@@ -134,6 +155,11 @@ export class PortalController {
     this.updateStaleBadge();
   }
 
+  /**
+   * Fetch the latest local dataset validation report and render its named checks.
+   * @returns {Promise<void>} Calls getDatasetValidationReport, then renderValidationTable;
+   * on failure it renders unavailable checks and the request error in the validation workspace.
+   */
   async refreshValidation() {
     renderLoading(this.nodes.validationWorkspace, "Loading dataset validation workspace...");
 
@@ -221,6 +247,11 @@ export class PortalController {
     }
   }
 
+  /**
+   * Load local feature-quality aggregates for metric summaries and valid-percent bars.
+   * @returns {Promise<void>} Calls getFeatureQualityReport, renderMetricGrid, and renderStackedBars;
+   * failures produce empty/report-unavailable states.
+   */
   async refreshFeatureQuality() {
     renderLoading(this.nodes.featureQualityBlock, "Loading feature quality report...");
     renderLoading(this.nodes.featureQualityChart, "Loading feature quality visualization...");
@@ -255,6 +286,11 @@ export class PortalController {
     }
   }
 
+  /**
+   * Load latest evaluation metrics and accuracy history for the evaluation view.
+   * @returns {Promise<void>} Calls local API methods and renders metrics and a line chart;
+   * request failures are displayed as empty states rather than escaping to the caller.
+   */
   async refreshEvaluation() {
     renderLoading(this.nodes.evaluationLabSummary, "Loading evaluation summary...");
     renderLoading(this.nodes.evaluationHistoryChart, "Loading evaluation history...");
@@ -290,6 +326,13 @@ export class PortalController {
     }
   }
 
+  /**
+   * Request and display a verified comparison between two model versions/rounds.
+   * @param {string} leftVersion Identifier entered in the left comparison field.
+   * @param {string} rightVersion Identifier entered in the right comparison field.
+   * @returns {Promise<void>} Calls getModelComparison and renders values/chart; missing identifiers
+   * or request errors are shown in the comparison panels.
+   */
   async refreshComparison(leftVersion, rightVersion) {
     renderLoading(this.nodes.comparisonBlock, "Loading comparison...");
     renderLoading(this.nodes.comparisonChart, "Loading comparison chart...");
@@ -335,6 +378,11 @@ export class PortalController {
     }
   }
 
+  /**
+   * Fetch verified event history and display it as a timeline.
+   * @returns {Promise<void>} Maps API events to display fields and calls renderTimeline;
+   * empty or failed requests are rendered as explanatory empty states.
+   */
   async refreshHistory() {
     renderLoading(this.nodes.timelineBlock, "Loading timeline...");
 
@@ -365,6 +413,11 @@ export class PortalController {
     }
   }
 
+  /**
+   * Refresh all portal sections sequentially in overview-to-history order.
+   * @returns {Promise<void>} Delegates to each section loader; invoked at startup, after settings
+   * changes, and by the refresh-all button.
+   */
   async refreshAll() {
     await this.refreshOverview();
     await this.refreshValidation();

@@ -6,6 +6,11 @@ import torch
 
 
 def aggregate_state_dicts(state_dicts: Iterable[dict[str, torch.Tensor]], sample_counts: Iterable[int]) -> dict[str, torch.Tensor]:
+    """Compute sample-weighted parameter means from client state dictionaries.
+
+    The coordinator supplies matching model states and local sample counts; the
+    returned state dictionary is suitable for loading into the global model.
+    """
     models = list(state_dicts)
     weights = list(sample_counts)
     if not models:

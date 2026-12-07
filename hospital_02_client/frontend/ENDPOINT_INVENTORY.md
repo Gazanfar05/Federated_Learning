@@ -11,6 +11,11 @@ This document distinguishes verified endpoints from proposed contracts.
 
 These routes are currently used by this frontend and are considered verified.
 
+## Existing client API not used by the browser demo
+
+- `POST /training/update` is an existing central client endpoint. The server requires an authenticated Hospital 02 client identity and a valid protected update payload; the Hospital 02 Python client supplies its mTLS certificate.
+- The browser demonstration neither has access to that private client key nor creates a genuine protected update, so it deliberately does not call this endpoint or report a real transfer.
+
 ## Proposed local-agent endpoints (not currently implemented in this repository)
 
 These routes are contracts for a future hospital-local validation/evaluation agent:
@@ -29,5 +34,5 @@ The frontend treats these endpoints as optional. If unavailable, the UI shows ex
 
 - No raw patient record retrieval.
 - No CSV upload from browser to central server.
-- No training trigger, model update submission, or federation control operations.
+- No real training trigger, model update submission, or federation control operations from this frontend.
 - No fabricated local quality or evaluation metrics.

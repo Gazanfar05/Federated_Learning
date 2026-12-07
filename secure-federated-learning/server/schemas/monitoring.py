@@ -4,6 +4,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class AnomalyResult(BaseModel):
+    """One client's anomaly decision exposed to monitoring consumers."""
+
     model_config = ConfigDict(extra="forbid")
 
     client_id: str
@@ -15,6 +17,8 @@ class AnomalyResult(BaseModel):
 
 
 class PrivacyMetrics(BaseModel):
+    """Current privacy accountant values returned by monitoring."""
+
     model_config = ConfigDict(extra="forbid")
 
     epsilon: float
@@ -25,6 +29,8 @@ class PrivacyMetrics(BaseModel):
 
 
 class ServerMetrics(BaseModel):
+    """Round-level model and evaluation fields for server monitoring."""
+
     model_config = ConfigDict(extra="forbid")
 
     round_id: int
@@ -37,6 +43,8 @@ class ServerMetrics(BaseModel):
 
 
 class ClientStatus(BaseModel):
+    """Client registry fields serialized for monitoring responses."""
+
     model_config = ConfigDict(extra="forbid")
 
     client_id: str

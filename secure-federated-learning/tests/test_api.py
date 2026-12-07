@@ -4,17 +4,38 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
 from server.config import settings
 from server.dependencies import get_coordinator
 from server.main import app
 from server.checkpointing.checkpoint_manager import CheckpointManager
+from server.security.request_identity import (
+    get_authenticated_admin,
+    get_authenticated_hospital,
+)
+
+
+def override_hospital_identity(request: Request) -> str:
+    client_id = request.headers.get("X-Test-Client-ID")
+    if client_id not in {
+        "hospital_01",
+        "hospital_02",
+        "hospital_03",
+    }:
+        raise HTTPException(status_code=401, detail="Test identity missing.")
+    return client_id
+
+
+def override_admin_identity(request: Request) -> str:
+    if request.headers.get("X-Test-Admin") != "true":
+        raise HTTPException(status_code=403, detail="Test admin identity missing.")
+    return "admin"
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    # Keep API tests away from the real project checkpoints.
     test_settings = replace(
         settings,
         checkpoint_dir=tmp_path / "checkpoints",
@@ -23,9 +44,20 @@ def client(tmp_path, monkeypatch):
         "server.core.coordinator.settings",
         test_settings,
     )
+
     get_coordinator.cache_clear()
+    app.dependency_overrides.clear()
+    app.dependency_overrides[get_authenticated_hospital] = override_hospital_identity
+    app.dependency_overrides[get_authenticated_admin] = override_admin_identity
+
     with TestClient(app) as test_client:
+        test_client.headers.update({
+            "X-Test-Client-ID": "hospital_01",
+            "X-Test-Admin": "true",
+        })
         yield test_client
+
+    app.dependency_overrides.clear()
     get_coordinator.cache_clear()
 
 
@@ -93,7 +125,11 @@ def test_update_submission_and_round_completion(client):
             "reference_model": initial.tolist(),
             "timestamp": "2026-10-21T00:00:00Z",
         }
-        response = client.post("/training/update", json=update)
+        response = client.post(
+            "/training/update",
+            json=update,
+            headers={"X-Test-Client-ID": client_id},
+        )
         assert response.status_code == 200
         assert response.json()["accepted"] is True, response.json()
 
@@ -205,7 +241,9 @@ def test_rejects_duplicate_client_submission(client):
 def test_rejects_mismatched_reference_model(client):
     client.post("/training/admin/start-round")
     model = client.get(
-        "/training/model", params={"client_id": "hospital_02"}
+        "/training/model",
+        params={"client_id": "hospital_02"},
+        headers={"X-Test-Client-ID": "hospital_02"},
     ).json()
     reference = np.asarray(model["model_vector"], dtype=np.float32)
     reference[0] += 10.0
@@ -220,7 +258,43 @@ def test_rejects_mismatched_reference_model(client):
         "reference_model": reference.tolist(),
         "timestamp": "2026-10-21T00:00:00Z",
     }
-    response = client.post("/training/update", json=update)
+    response = client.post(
+        "/training/update",
+        json=update,
+        headers={"X-Test-Client-ID": "hospital_02"},
+    )
     assert response.status_code == 200
     assert response.json()["accepted"] is False
     assert "reference model" in response.json()["reason"]
+
+
+def test_rejects_hospital_identity_mismatch(client):
+    response = client.post(
+        "/auth/register",
+        json={
+            "client_id": "hospital_02",
+            "certificate_identity": "hospital_02",
+        },
+    )
+    assert response.status_code == 403
+
+
+def test_rejects_hospital_access_to_admin_endpoint(client):
+    response = client.post(
+        "/training/admin/start-round",
+        headers={"X-Test-Admin": "false"},
+    )
+    assert response.status_code == 403
+
+
+def test_registration_ignores_spoofed_certificate_identity(client):
+    response = client.post(
+        "/auth/register",
+        json={
+            "client_id": "hospital_01",
+            "certificate_identity": "hospital_02",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["client_id"] == "hospital_01"
+    assert response.json()["certificate_identity"] == "hospital_01"

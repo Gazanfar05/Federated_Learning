@@ -21,6 +21,11 @@ FILES = {"hospital1": "hospital1.csv", "hospital2": "hospital2.csv", "hospital3"
 
 
 def load(path: Path) -> tuple[np.ndarray, list[tuple[str, ...]]]:
+    """Read one CSV after checking its exact schema, numeric rows, and binary target.
+
+    The caller supplies a baseline or expanded dataset path; the numeric matrix
+    feeds summary and range checks, while raw tuples support exact overlap counts.
+    """
     with path.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.reader(handle)
         header = next(reader, None)
@@ -41,6 +46,11 @@ def load(path: Path) -> tuple[np.ndarray, list[tuple[str, ...]]]:
 
 
 def summary(matrix: np.ndarray) -> dict:
+    """Summarize row quality, outcome distribution, feature statistics, and ranges.
+
+    ``matrix`` is produced by ``load``; the returned report data is assembled by
+    ``main`` into per-hospital validation output.
+    """
     result = {"rows": int(len(matrix)), "missing_values": int(np.isnan(matrix).sum()),
               "duplicates": int(len(matrix) - len({tuple(row) for row in matrix}))}
     result["outcome_counts"] = {str(int(k)): int(v) for k, v in zip(*np.unique(matrix[:, -1], return_counts=True))}
@@ -58,6 +68,12 @@ def summary(matrix: np.ndarray) -> dict:
 
 
 def main() -> int:
+    """Validate baseline/expanded hospital CSVs and write the Markdown report.
+
+    CLI roots and expected row count select the inputs and checks. This function
+    calls ``load`` and ``summary``, compares hospitals, writes the requested report,
+    prints a JSON status, and returns a process exit code.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-root", type=Path, default=Path("openfl-diabetes-workspace/datasets/baseline"))
     parser.add_argument("--expanded-root", type=Path, default=Path("openfl-diabetes-workspace/datasets/expanded"))

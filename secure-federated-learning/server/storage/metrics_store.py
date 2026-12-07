@@ -6,6 +6,8 @@ from typing import Any
 
 @dataclass
 class MetricRecord:
+    """Metrics collected for one round, with optional additional named values."""
+
     round_id: int
     loss: float | None = None
     accuracy: float | None = None
@@ -14,10 +16,14 @@ class MetricRecord:
 
 
 class MetricsStore:
+    """Keep per-round metric records for coordinator monitoring."""
+
     def __init__(self) -> None:
+        """Initialize an in-memory mapping of round IDs to metric records."""
         self._metrics: dict[int, MetricRecord] = {}
 
     def set(self, round_id: int, **kwargs: Any) -> MetricRecord:
+        """Create or update a round record from metric values supplied by callers."""
         record = self._metrics.get(round_id)
         if record is None:
             record = MetricRecord(round_id=round_id)
@@ -27,9 +33,11 @@ class MetricsStore:
         return record
 
     def get(self, round_id: int) -> MetricRecord | None:
+        """Look up one round's metrics for downstream reporting."""
         return self._metrics.get(round_id)
 
     def latest(self) -> MetricRecord | None:
+        """Return metrics for the greatest recorded round ID, if any."""
         if not self._metrics:
             return None
         return self._metrics[max(self._metrics)]

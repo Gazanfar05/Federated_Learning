@@ -6,9 +6,11 @@ import torch
 
 
 def weighted_fedavg(global_model: torch.nn.Module, client_models: list[torch.nn.Module], sample_counts: list[int]) -> torch.nn.Module:
-    """Compute the weighted FedAvg of a set of client models.
+    """Return a copy of the global model with sample-weighted client parameters.
 
-    The model weight is proportional to the number of local samples used to train that client.
+    The coordinator supplies the current global model, candidate client models,
+    and their local sample counts; the returned model continues the coordinator's
+    aggregation and checkpoint flow.
     """
     if not client_models:
         return deepcopy(global_model)

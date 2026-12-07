@@ -10,6 +10,11 @@ router = APIRouter()
 
 @router.get("/server-status", response_class=HTMLResponse)
 async def root() -> str:
+    """Return the static HTML landing page for the server status route.
+
+    The endpoint takes no request data; FastAPI returns the page directly to
+    the browser rather than delegating to coordinator state.
+    """
     return """
     <html>
       <head><title>Secure Federated Learning Server</title></head>
@@ -25,6 +30,11 @@ async def root() -> str:
 
 @router.get("/health")
 async def health() -> dict:
+    """Expose liveness plus current round and model version.
+
+    The coordinator singleton supplies runtime state; the dictionary is returned
+    to the health-check caller as JSON.
+    """
     coordinator = get_coordinator()
     return {
         "status": "healthy",

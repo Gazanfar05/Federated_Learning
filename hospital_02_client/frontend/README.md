@@ -1,11 +1,11 @@
-# Hospital 02 Frontend - Dataset Quality and Evaluation Portal
+# Hospital 02 Frontend - Federated Learning Client
 
 Hospital identity:
 
 - `hospital_02`
-- `Hospital 02 - Data Quality and Evaluation Unit`
+- `Hospital 02 – Federated Learning Client`
 
-This frontend is designed for local dataset integrity and evaluation visibility while preserving privacy constraints.
+This frontend preserves the existing dataset-quality and evaluation dashboard and adds a Hospital 02-only patient database and clearly labeled local training/communication demonstrations.
 
 ## Design profile
 
@@ -31,6 +31,7 @@ Architecture modules:
 - `js/config/hospital-config.js`: Hospital identity and runtime defaults
 - `js/services/api-service.js`: Centralized API service
 - `js/components/portal-controller.js`: Page orchestration and data refresh logic
+- `js/components/local-dashboard.js`: Hospital 02 patient table, browser-local additions, and demo workflows
 - `js/components/state-components.js`: Reusable rendering for loading/empty/error and metric blocks
 - `js/components/charts.js`: Lightweight chart rendering
 - `js/utils/dom.js`: Safe text and DOM utilities
@@ -65,13 +66,22 @@ See:
 
 The portal only assumes central endpoints that are verified in the current server code. All local-agent routes are treated as proposed contracts.
 
-## Privacy and safety guarantees in UI behavior
+## Hospital 02 local dataset
 
-- No raw row rendering
-- No CSV upload operations
-- No browser logs with sensitive dataset contents
-- No synthetic local sample counts, class distributions, or evaluation trends
-- Explicit unavailable states when real data is absent
+- The patient table reads only `data/hospital2.csv`, served at `/data/hospital2.csv` by `serve.py`.
+- Added records are stored in browser local storage under the Hospital 02-specific key `hospital_02_patient_records_v1`; the source CSV is not changed.
+- Browser storage is for synthetic demonstration records only. Do not enter identifiable patient data.
+- The patient table does not read or write Hospital 01 or Hospital 03 data.
+
+## Local training and communication demonstration
+
+The Local Training page animates progress and records browser-local activity timestamps. It does not execute model training or send a model update. The existing central `POST /training/update` endpoint requires the Hospital 02 mTLS identity and a genuine protected update; this browser workflow has neither and makes no request to it.
+
+## Privacy and safety behavior
+
+- Raw rows are displayed only in the Hospital 02 patient database page.
+- No CSV upload or patient-data API request is made.
+- Existing central/local aggregate dashboards remain unchanged and show explicit unavailable states when their data sources are absent.
 
 ## Current integration status
 

@@ -1,19 +1,19 @@
 # Hospital 01 Frontend
 
-This frontend is a modular, read-only clinical research portal for Hospital 01. It is designed to be connected to the real backend later without pretending that non-existent endpoints exist.
+This frontend is the Hospital 01 federated learning client dashboard. It preserves the existing portal and adds a browser-local patient table plus clearly labeled frontend-only training and transfer demonstrations.
 
 ## Purpose
 
-The portal provides a premium hospital dashboard shell for:
+The portal provides:
 - overview and federation status
 - global model metadata
 - dataset readiness state
-- training workspace placeholder
+- Hospital 01 patient records loaded from `../data/hospital1.csv`
+- browser-local additions saved in local storage (the source CSV is not changed)
+- local training and central-server transfer demonstrations (no model is trained and no transfer is performed)
 - evaluation readiness
 - update review placeholder
 - activity history
-
-It intentionally avoids inventing data, simulated training, or fake model artifacts.
 
 ## Folder structure
 
@@ -26,26 +26,25 @@ It intentionally avoids inventing data, simulated training, or fake model artifa
 
 ## How to run locally
 
-From the project root:
+From `hospital1-client/`:
 
 ```bash
-cd hospital1-client/frontend
 python3 -m http.server 8000
 ```
 
 Then open:
 
 ```text
-http://localhost:8000
+http://localhost:8000/frontend/
 ```
 
 Optional API override:
 
 ```text
-http://localhost:8000?api=https://127.0.0.1:8443
+http://localhost:8000/frontend/?api=https://127.0.0.1:8443
 ```
 
-If the central server is not running, the UI remains local-only and displays unavailable states clearly.
+The CSV is fetched from the Hospital 01 client directory. If the central server is not running, the existing portal displays unavailable states while the local patient table remains usable.
 
 ## Verified endpoints used
 
@@ -83,5 +82,8 @@ These are placeholders for real backend work that does not exist yet:
 ## Security caveats
 
 - no certificates, private keys, passwords, or patient records are embedded in frontend code
+- the patient table reads only Hospital 01's CSV; new entries are stored in this browser and are not written to the source file
+- browser storage is for synthetic demonstration records only; do not enter identifiable patient data
+- training and transfer animations are demonstrations only; they do not train a model, establish a secure connection, or contact the central server
 - hospital identity is treated as a local identifier only, not proof of authentication
 - no raw patient data is uploaded from the browser

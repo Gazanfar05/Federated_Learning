@@ -10,9 +10,16 @@ class OpenFLMetrics:
     """Read-only access to verified scalar metrics persisted by OpenFL."""
 
     def __init__(self, workspace_dir: Path | str) -> None:
+        """Resolve the OpenFL workspace path provided by application settings."""
         self.workspace_dir = Path(workspace_dir).expanduser().resolve()
 
     def inspect(self) -> dict[str, Any]:
+        """Read verified round and best-score scalars from OpenFL's read-only DB.
+
+        The configured workspace is checked for its SQLite database; this method
+        uses ``_read_scalar_values`` and semantic guards to build the metrics
+        response returned by the monitoring endpoint.
+        """
         result: dict[str, Any] = {
             "metrics_available": False,
             "experiment_identity": None,
@@ -86,12 +93,18 @@ class OpenFLMetrics:
 
     @staticmethod
     def _is_integral_nonnegative(value: float) -> bool:
+        """Check that the persisted round scalar is an integral nonnegative value."""
         return value >= 0 and value.is_integer()
 
     @staticmethod
     def _read_scalar_values(
         database: Path, limitations: list[str]
     ) -> dict[str, float] | None:
+        """Read only the recognized scalar keys from the SQLite file.
+
+        ``inspect`` supplies the DB path and limitations list; the read-only
+        query returns numeric values or records an availability limitation.
+        """
         uri = f"file:{database.as_posix()}?mode=ro"
         try:
             with sqlite3.connect(uri, uri=True, timeout=1) as connection:

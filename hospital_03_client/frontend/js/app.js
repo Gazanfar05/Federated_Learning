@@ -1,5 +1,6 @@
 import { DEFAULT_API_BASE_URL, HOSPITAL_ID, HOSPITAL_NAME, getApiBaseUrl, saveApiBaseUrl } from "./config.js";
 import { fetchHealth, fetchModelMetadata } from "./api.js";
+import { LocalDashboard } from "./local-dashboard.js";
 import {
   append,
   definitionList,
@@ -14,6 +15,7 @@ import {
   statePill,
 } from "./components.js";
 
+// Page metadata drives navigation labels; each renderer below builds its matching section.
 const pages = {
   overview: { label: "SECURITY OVERVIEW", title: "Security overview" },
   integrity: { label: "MODEL INTEGRITY", title: "Model integrity" },
@@ -21,8 +23,11 @@ const pages = {
   updates: { label: "UPDATE REVIEW", title: "Update integrity review" },
   audit: { label: "AUDIT TIMELINE", title: "Audit timeline" },
   warnings: { label: "INTEGRITY WARNINGS", title: "Integrity warnings" },
+  patients: { label: "PATIENT DATABASE", title: "Hospital 03 Patient Database" },
+  training: { label: "LOCAL TRAINING", title: "Local Training" },
 };
 
+// Only health/model endpoint responses and transient UI state are retained; unsupported evidence is not inferred.
 const state = {
   page: "overview",
   health: { loading: false, data: null, error: null, updatedAt: null },
@@ -34,7 +39,9 @@ const pageContent = document.querySelector("#page-content");
 const apiIndicator = document.querySelector("#api-indicator");
 const apiIndicatorLabel = document.querySelector("#api-indicator-label");
 const announcer = document.querySelector("#announcer");
+const localDashboard = new LocalDashboard();
 
+// Delegate navigation, form submission, and refresh actions from stable document containers.
 document.querySelector("#refresh-button").addEventListener("click", refreshData);
 document.querySelector(".nav-list").addEventListener("click", (event) => {
   const link = event.target.closest("[data-page]");
@@ -52,6 +59,7 @@ pageContent.addEventListener("click", (event) => {
 });
 window.addEventListener("hashchange", () => navigate(location.hash.slice(1), false));
 
+/** Normalize the requested route, synchronize navigation/hash state, and render the selected page. */
 function navigate(page, updateHash = true) {
   const nextPage = pages[page] ? page : "overview";
   state.page = nextPage;
@@ -66,6 +74,7 @@ function navigate(page, updateHash = true) {
   render();
 }
 
+/** Clear and compose the active page from current state, then update status and announce any notice. */
 function render() {
   pageContent.replaceChildren();
   if (state.page === "overview") renderOverview();
@@ -74,6 +83,8 @@ function render() {
   if (state.page === "updates") renderUpdates();
   if (state.page === "audit") renderAudit();
   if (state.page === "warnings") renderWarnings();
+  if (state.page === "patients") localDashboard.renderPatients(pageContent);
+  if (state.page === "training") localDashboard.renderTraining(pageContent);
   updateApiIndicator();
   if (state.notice) {
     announcer.textContent = state.notice;
@@ -81,6 +92,7 @@ function render() {
   }
 }
 
+/** Build the read-only dashboard from health/model snapshots, linking to detailed metadata and audit views. */
 function renderOverview() {
   const headingAction = makeRefreshButton();
   pageContent.append(sectionHeading(
@@ -128,6 +140,7 @@ function renderOverview() {
   pageContent.append(timelinePanel.wrapper);
 }
 
+/** Present reported model metadata and list the independent evidence still needed for verification. */
 function renderIntegrity() {
   pageContent.append(sectionHeading(
     "MODEL PROVENANCE",
@@ -147,6 +160,7 @@ function renderIntegrity() {
   pageContent.append(notes.wrapper);
 }
 
+/** Show the fixed hospital identifier, API health/configuration, and endpoint form without exposing credentials. */
 function renderIdentity() {
   pageContent.append(sectionHeading(
     "CONFIGURATION & HEALTH",
@@ -206,6 +220,7 @@ function renderIdentity() {
   pageContent.append(configPanel.wrapper);
 }
 
+/** Explain the unavailable update-review evidence without submitting or inventing update records. */
 function renderUpdates() {
   pageContent.append(sectionHeading(
     "READ-ONLY REVIEW",
@@ -230,6 +245,7 @@ function renderUpdates() {
   pageContent.append(updatePanel.wrapper);
 }
 
+/** Render the sourced-event-only audit view and its explicit unavailable-source states. */
 function renderAudit() {
   pageContent.append(sectionHeading(
     "EVENT PROVENANCE",
@@ -239,6 +255,7 @@ function renderAudit() {
   pageContent.append(renderAuditTimeline());
 }
 
+/** Separate response-backed incidents from future checks that cannot currently be verified. */
 function renderWarnings() {
   pageContent.append(sectionHeading(
     "OBSERVED VS. UNAVAILABLE",
@@ -270,12 +287,14 @@ function renderWarnings() {
   pageContent.append(documented.wrapper);
 }
 
+/** Assemble a compact overview card from caller-supplied title, status node, and explanatory text. */
 function summaryCard(title, status, detail) {
   const card = element("section", "summary-card");
   append(card, element("div", "summary-label", title), status, element("p", "summary-detail", detail));
   return card;
 }
 
+/** Render titled status/detail tuples, mapping each status to the shared visual variant helper. */
 function checkList(rows) {
   const list = element("div", "check-list");
   for (const [title, status, detail] of rows) {
@@ -288,6 +307,7 @@ function checkList(rows) {
   return list;
 }
 
+/** Display a request error and, when available, the timestamp of the last successful response. */
 function errorBox(message, lastSuccess) {
   const box = element("div", "error-box");
   const title = lastSuccess ? "Connection issue — showing last successful response" : "Data unavailable";
@@ -296,6 +316,7 @@ function errorBox(message, lastSuccess) {
   return box;
 }
 
+/** Create a refresh action disabled while either API snapshot is loading. */
 function makeRefreshButton() {
   const button = element("button", "button button-quiet", "Refresh data");
   button.type = "button";
@@ -304,6 +325,7 @@ function makeRefreshButton() {
   return button;
 }
 
+/** Build an in-app link that routes through navigate rather than relying on a full page load. */
 function metadataLink(label, page) {
   const link = element("a", "text-link", label);
   link.href = `#${page}`;
@@ -314,6 +336,7 @@ function metadataLink(label, page) {
   return link;
 }
 
+/** Derive overview copy from the health snapshot, retaining stale-success context when requests fail. */
 function healthDetail() {
   if (state.health.error) return state.health.updatedAt
     ? `Stale response · last success ${formatTimestamp(state.health.updatedAt)}`
@@ -322,6 +345,7 @@ function healthDetail() {
   return state.health.loading ? "Read-only health check in progress." : "Waiting for a health check.";
 }
 
+/** Derive metadata availability copy from the model snapshot without implying artifact verification. */
 function modelDetail() {
   if (state.model.error) return state.model.updatedAt
     ? `Stale metadata · last success ${formatTimestamp(state.model.updatedAt)}`
@@ -329,6 +353,7 @@ function modelDetail() {
   return state.model.data ? "Metadata response received; artifact not verified." : "Waiting for model metadata.";
 }
 
+/** Reduce one API snapshot into the status labels shown in read-only check lists. */
 function checkState(snapshot) {
   if (snapshot.error) return snapshot.updatedAt ? "Stale" : "Unavailable";
   if (snapshot.data) return "Available";
@@ -336,6 +361,7 @@ function checkState(snapshot) {
   return "Not checked";
 }
 
+/** Map shared status text to pill styling used by checkList. */
 function variantForStatus(status) {
   if (["Available", "Reachable"].includes(status)) return "success";
   if (["Stale", "Unavailable check"].includes(status)) return "warning";
@@ -343,6 +369,7 @@ function variantForStatus(status) {
   return "neutral";
 }
 
+/** Update the persistent API banner from current health success, failure, or unchecked state. */
 function updateApiIndicator() {
   const current = state.health;
   const status = current.error ? (current.data ? "stale" : "unavailable") : current.data ? "reachable" : "unknown";
@@ -355,6 +382,7 @@ function updateApiIndicator() {
   }[status];
 }
 
+/** Fetch health and model metadata concurrently, retain last-success data on failure, then repaint the page. */
 async function refreshData() {
   if (state.health.loading || state.model.loading) return;
   state.health.loading = true;
@@ -381,6 +409,7 @@ async function refreshData() {
   render();
 }
 
+/** Validate/persist a form URL, clear stale snapshots, and initiate refresh; surface validation errors in the form. */
 function saveApiConfiguration(value) {
   try {
     saveApiBaseUrl(String(value || "").trim());
@@ -399,5 +428,9 @@ function saveApiConfiguration(value) {
   }
 }
 
+// Load browser-local patient data independently of API refresh; repaint local pages when it becomes available.
+localDashboard.loadDataset().then(() => {
+  if (state.page === "patients" || state.page === "training") render();
+});
 navigate(location.hash.slice(1) || "overview", false);
 refreshData();

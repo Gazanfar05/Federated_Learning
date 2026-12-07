@@ -7,6 +7,11 @@ from server.config import settings
 
 
 def get_logger(name: str) -> logging.Logger:
+    """Get a named file logger, creating the configured log directory as needed.
+
+    Application modules provide the name; an initialized logger is returned for
+    use by the calling runtime component.
+    """
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
     if logger.handlers:

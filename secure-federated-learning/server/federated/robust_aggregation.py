@@ -14,10 +14,11 @@ def robust_aggregate(
     anomaly_scores: Sequence[float],
     threshold: float = 0.8,
 ) -> tuple[torch.nn.Module, list[int]]:
-    """Filter suspicious client models, then apply sample-weighted FedAvg.
+    """Filter anomaly scores, then aggregate accepted client models with FedAvg.
 
-    Returns the unchanged global model if no clients pass the filter.
-    The returned indices refer to the original client_models sequence.
+    Inputs are aligned sequences assembled by the coordinator from round
+    submissions; returns the aggregated model and accepted original indices,
+    which the coordinator uses to update state and participation metadata.
     """
     if not (
         len(client_models) == len(sample_counts) == len(anomaly_scores)

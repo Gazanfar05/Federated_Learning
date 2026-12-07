@@ -11,10 +11,16 @@ from cryptography.x509.oid import NameOID
 
 
 def _generate_private_key(key_size: int = 2048) -> rsa.RSAPrivateKey:
+    """Create an RSA key of the requested size for a generated certificate."""
     return rsa.generate_private_key(public_exponent=65537, key_size=key_size)
 
 
 def _build_cert(subject_name: str, issuer_cert: x509.Certificate | None = None, issuer_key: rsa.RSAPrivateKey | None = None, is_ca: bool = False, san_dns: list[str] | None = None, san_ip: list[str] | None = None) -> tuple[x509.Certificate, rsa.RSAPrivateKey]:
+    """Build a signed CA or leaf certificate and return it with its private key.
+
+    Names, issuer material, CA role, and optional SANs are supplied by the
+    generator; the returned pair is written to the local certificates directory.
+    """
     key = _generate_private_key()
     subject = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, subject_name),
@@ -47,7 +53,11 @@ def _build_cert(subject_name: str, issuer_cert: x509.Certificate | None = None, 
 
 
 def generate_dev_certificates(base_dir: str | Path) -> dict[str, str]:
-    """Generate CA, server certificate, and three hospital certs for local demos."""
+    """Generate local CA/server/hospital certificate files for development.
+
+    The project root is supplied by the setup script; generated file paths are
+    returned for its console output and subsequent TLS configuration.
+    """
     base = Path(base_dir)
     cert_dir = base / "certificates"
     cert_dir.mkdir(parents=True, exist_ok=True)

@@ -12,6 +12,7 @@ class DiabetesMLP(nn.Module):
     """
 
     def __init__(self, input_dim: int = 8, hidden_dim: int = 16) -> None:
+        """Create the configured fully connected network used for diabetes scores."""
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
@@ -23,8 +24,10 @@ class DiabetesMLP(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Map input feature tensors through the MLP and remove the last singleton axis."""
         return self.net(x).squeeze(-1)
 
     @staticmethod
     def default_global_model() -> "DiabetesMLP":
+        """Construct the default model shape for coordinator initialization."""
         return DiabetesMLP()

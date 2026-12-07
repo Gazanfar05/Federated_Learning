@@ -1,16 +1,18 @@
 services:
+  # Utility container for preparing or inspecting data without starting federation.
   tools:
     build: .
     image: openfl-diabetes:local
     working_dir: /workspace
     volumes:
       - .:/workspace
-      - ./datasets/expanded/hospital1.csv:/workspace/data/hospital_01/hospital1.csv:ro
-      - ./datasets/expanded/hospital2.csv:/workspace/data/hospital_02/hospital2.csv:ro
-      - ./datasets/expanded/hospital3.csv:/workspace/data/hospital_03/hospital3.csv:ro
+      - ./data/federated_training/hospital_01.csv:/workspace/data/hospital_01/hospital1.csv:ro
+      - ./data/federated_training/hospital_02.csv:/workspace/data/hospital_02/hospital2.csv:ro
+      - ./data/federated_training/hospital_03.csv:/workspace/data/hospital_03/hospital3.csv:ro
     profiles: ["tools"]
     command: sleep infinity
 
+  # Aggregator coordinates the federation; collaborators join it below.
   aggregator:
     image: openfl-diabetes:local
     working_dir: /workspace
@@ -25,12 +27,13 @@ services:
     profiles: ["federation"]
     command: fx aggregator start
 
+  # Each collaborator receives only its own prepared CSV as a read-only mount.
   hospital_01:
     image: openfl-diabetes:local
     working_dir: /workspace
     volumes:
       - .:/workspace
-      - ./datasets/expanded/hospital1.csv:/workspace/data/hospital_01/hospital1.csv:ro
+      - ./data/federated_training/hospital_01.csv:/workspace/data/hospital_01/hospital1.csv:ro
     profiles: ["federation"]
     command: fx collaborator start -n hospital_01
 
@@ -39,7 +42,7 @@ services:
     working_dir: /workspace
     volumes:
       - .:/workspace
-      - ./datasets/expanded/hospital2.csv:/workspace/data/hospital_02/hospital2.csv:ro
+      - ./data/federated_training/hospital_02.csv:/workspace/data/hospital_02/hospital2.csv:ro
     profiles: ["federation"]
     command: fx collaborator start -n hospital_02
 
@@ -48,6 +51,6 @@ services:
     working_dir: /workspace
     volumes:
       - .:/workspace
-      - ./datasets/expanded/hospital3.csv:/workspace/data/hospital_03/hospital3.csv:ro
+      - ./data/federated_training/hospital_03.csv:/workspace/data/hospital_03/hospital3.csv:ro
     profiles: ["federation"]
     command: fx collaborator start -n hospital_03

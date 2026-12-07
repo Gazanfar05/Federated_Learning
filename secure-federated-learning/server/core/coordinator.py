@@ -21,7 +21,15 @@ from server.storage.round_store import RoundStore, RoundSubmission
 
 
 class FederatedCoordinator:
+    """Own federation state and route client updates through aggregation/recovery."""
+
     def __init__(self) -> None:
+        """Build the in-memory federation services and restore saved model state.
+
+        Configuration is read from ``server.config``; managers, model,
+        accountant, and checkpoint services are initialized here, then known
+        clients and the latest checkpoint are loaded for API use.
+        """
         self.settings = settings
         self.client_manager = ClientManager()
         self.round_manager = RoundManager()
@@ -44,16 +52,28 @@ class FederatedCoordinator:
         self._recover_checkpoint_if_present()
 
     def _bootstrap_known_clients(self) -> None:
+        """Register configured hospital IDs before the API accepts requests."""
         for client_id in ("hospital_01", "hospital_02", "hospital_03"):
             self.client_manager.register_client(client_id, client_id)
 
     def _model_vector(self) -> np.ndarray:
+        """Flatten the current model parameters in sorted state-dict key order.
+
+        The model is coordinator-owned; the vector is sent in snapshots and is
+        also used to validate updates before aggregation.
+        """
         flat = []
         for key in sorted(self.model.state_dict()):
             flat.append(self.model.state_dict()[key].detach().cpu().numpy().ravel())
         return np.concatenate(flat) if flat else np.array([], dtype=np.float32)
 
     def _vector_to_state_dict(self, vector: np.ndarray) -> dict[str, torch.Tensor]:
+        """Reshape a client vector to the current model's ordered tensor layout.
+
+        The submitted protected vector is normalized to float32 and checked
+        against model size and finiteness; the reconstructed state dict feeds a
+        temporary client model during round completion.
+        """
         state = self.model.state_dict()
         flat = np.asarray(vector, dtype=np.float32).reshape(-1)
         expected_size = sum(tensor.numel() for tensor in state.values())
@@ -74,9 +94,15 @@ class FederatedCoordinator:
         return updated
 
     def register_client(self, client_id: str, certificate_identity: str = "") -> bool:
+        """Pass registration identity from the auth route to ClientManager."""
         return self.client_manager.register_client(client_id, certificate_identity)
 
     def authenticate_client(self, client_id: str, certificate_identity: str = "") -> bool:
+        """Validate a heartbeat identity and refresh the known client's status.
+
+        The auth route supplies IDs derived from the request and TLS certificate;
+        success updates the registry timestamp and is returned to the route.
+        """
         if not self.client_manager.authenticator.validate_client_id(client_id):
             return False
         if not self.client_manager.authenticator.validate_certificate_identity(client_id, certificate_identity):
@@ -90,6 +116,7 @@ class FederatedCoordinator:
         return True
 
     def get_client_status(self) -> list[dict]:
+        """Project registered client records to JSON-ready monitoring rows."""
         rows: list[dict] = []
         for client in self.client_manager.list_clients():
             rows.append(
@@ -106,6 +133,11 @@ class FederatedCoordinator:
         return rows
 
     def start_round(self) -> dict:
+        """Advance the round, activate it, and mark registered clients training.
+
+        Called by the admin route; the returned round/quorum fields go back to
+        the dashboard or administrator.
+        """
         self.state.current_round += 1
         self.round_manager.start_round(self.state.current_round)
         self.state.running = True
@@ -121,6 +153,11 @@ class FederatedCoordinator:
         }
 
     def join_training_round(self, client_id: str, round_id: int) -> dict:
+        """Validate and record a hospital's participation in the requested round.
+
+        The training route supplies the certificate-authenticated client ID and
+        body round ID; updated round/client records are summarized for the caller.
+        """
         if not self.client_manager.authenticator.validate_client_id(client_id):
             raise ValueError(f"Unknown client {client_id}.")
         self.round_manager.join_round(client_id, round_id)
@@ -131,6 +168,11 @@ class FederatedCoordinator:
         return {"client_id": client_id, "round_id": round_id, "status": "joined"}
 
     def get_model_snapshot(self, client_id: str) -> dict:
+        """Build a client-specific snapshot of current global model metadata/weights.
+
+        The route supplies a client ID, which is checked before flattening the
+        current model; the result is serialized to a client by the API layer.
+        """
         if not self.client_manager.authenticator.validate_client_id(client_id):
             raise ValueError(f"Unknown client {client_id}.")
         return {
@@ -144,10 +186,18 @@ class FederatedCoordinator:
         }
 
     def submit_update(self, update_payload: dict) -> dict:
+        """Validate, screen, and store one client model update.
+
+        The training route passes ``ModelUpdate.model_dump()``; identity,
+        round/version, shape, finiteness, and anomaly checks precede storage in
+        the round registry, and an acceptance/rejection dictionary returns to
+        the client for the next training-flow decision.
+        """
         client_id = update_payload["client_id"]
         round_id = int(update_payload["round_id"])
 
         def reject(reason: str) -> dict:
+            """Format a rejection reason for the enclosing update endpoint."""
             return {
                 "accepted": False,
                 "status": "REJECTED",
@@ -255,6 +305,7 @@ class FederatedCoordinator:
             round_id=round_id,
             model_version=self.model_version,
             num_samples=num_samples,
+            anomaly_score=anomaly_score,
             update_hash=str(update_payload["update_hash"]),
             protected_update=candidate.tolist(),
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -270,6 +321,12 @@ class FederatedCoordinator:
         }
 
     def complete_round(self, client_id: str, round_id: int) -> dict:
+        """Validate quorum, robustly aggregate submissions, and checkpoint state.
+
+        Client and round IDs come from the training completion route; saved
+        submissions become model candidates, ``robust_aggregate`` filters and
+        combines them, and a result dictionary returns after state persistence.
+        """
         if not self.client_manager.authenticator.validate_client_id(client_id):
             return {"status": "failed", "reason": "Unknown client."}
 
@@ -321,7 +378,7 @@ class FederatedCoordinator:
 
             client_models.append(client_model)
             sample_counts.append(submission.num_samples)
-            anomaly_scores.append(0.1)
+            anomaly_scores.append(submission.anomaly_score)
 
         aggregated_model, valid_indices = robust_aggregate(
             self.model,
@@ -383,6 +440,7 @@ class FederatedCoordinator:
         }
 
     def get_training_status(self) -> dict:
+        """Return the coordinator's current lifecycle fields for the status API."""
         return {
             "status": "online",
             "current_round": self.state.current_round,
@@ -392,9 +450,11 @@ class FederatedCoordinator:
         }
 
     def monitoring_clients(self) -> list[dict]:
+        """Expose client rows through the monitoring API's coordinator facade."""
         return self.get_client_status()
 
     def monitoring_round(self) -> dict:
+        """Project active round state for the round-monitoring endpoint."""
         round_state = self.round_manager.rounds.get(self.state.current_round)
         return {
             "round_id": self.state.current_round,
@@ -404,6 +464,7 @@ class FederatedCoordinator:
         }
 
     def monitoring_metrics(self) -> dict:
+        """Return latest metrics, or neutral defaults when none were recorded."""
         latest_metrics = self.metrics_store.latest()
         if latest_metrics is None:
             return {"round_id": self.state.current_round, "loss": 0.0, "accuracy": 0.0, "f1_score": 0.0}
@@ -415,12 +476,19 @@ class FederatedCoordinator:
         }
 
     def monitoring_privacy(self) -> dict:
+        """Expose current accountant metrics to the monitoring route."""
         return self.privacy_accountant.current_metrics()
 
     def monitoring_anomalies(self) -> list[dict]:
+        """Return the coordinator's accumulated anomaly decisions."""
         return self.anomaly_log
 
     def recover_latest_checkpoint(self) -> dict:
+        """Load the newest checkpoint and restore model/version/round in memory.
+
+        The admin recovery route calls this method; it returns a status payload
+        describing either the restored checkpoint or absence of saved state.
+        """
         model, metadata = self.checkpoint_manager.recover_latest_checkpoint()
         if model is None or metadata is None:
             return {"status": "no_checkpoint"}
@@ -435,6 +503,11 @@ class FederatedCoordinator:
         }
 
     def _recover_checkpoint_if_present(self) -> None:
+        """Restore model version and round during coordinator construction.
+
+        The checkpoint manager locates persisted state; any recovered model and
+        metadata seed the coordinator before request handling starts.
+        """
         recovered = self.checkpoint_manager.recover_latest_checkpoint()
         if recovered[0] is not None:
             self.model = recovered[0]

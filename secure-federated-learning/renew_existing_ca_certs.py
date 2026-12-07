@@ -14,6 +14,11 @@ SERVER_IP = "10.250.3.162"
 
 
 def write_key(path, key):
+    """Write a private key as PEM and restrict its file mode to its owner.
+
+    The key and destination come from ``issue_certificate``'s renewal loop;
+    successful writes leave the new key ready for TLS configuration.
+    """
     path.write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM,
@@ -25,6 +30,12 @@ def write_key(path, key):
 
 
 def issue_certificate(name, ca_cert, ca_key, server=False):
+    """Issue a server or hospital leaf certificate from the existing CA.
+
+    The caller supplies the identity, verified CA material, and server role;
+    returns the certificate/key pair that ``main`` writes to the certificate
+    directory.
+    """
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = datetime.now(timezone.utc)
 
@@ -77,6 +88,12 @@ def issue_certificate(name, ca_cert, ca_key, server=False):
 
 
 def main():
+    """Verify the current CA, request explicit consent, and renew leaf pairs.
+
+    Existing CA paths and target identities are module configuration; after
+    cryptographic checks and typed consent, ``issue_certificate`` and
+    ``write_key`` replace leaf files while preserving the CA.
+    """
     if not CA_CERT_PATH.is_file() or not CA_KEY_PATH.is_file():
         raise SystemExit("ERROR: Existing CA certificate or key is missing.")
 

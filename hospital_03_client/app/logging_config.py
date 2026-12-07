@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 def configure_logging(log_dir: Path, name: str = "hospital_03") -> logging.Logger:
+    """Configure named console and file logging in log_dir and return the logger used by the client."""
     log_dir.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)

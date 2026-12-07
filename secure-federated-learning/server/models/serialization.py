@@ -5,10 +5,10 @@ import torch
 
 
 def state_dict_to_serialized_bytes(state_dict: dict[str, torch.Tensor]) -> bytes:
-    """Convert a state_dict to deterministic, safe flat bytes.
+    """Flatten a tensor state dictionary into deterministic float32 bytes.
 
-    This avoids Python object pickling and makes the update format compatible with
-    a client/server protocol that can be serialized as JSON or base64.
+    The client/server serialization caller supplies tensors; sorted keys define
+    the byte order, and the result can be transported as binary or base64.
     """
     flat = []
     for key in sorted(state_dict):
@@ -18,7 +18,11 @@ def state_dict_to_serialized_bytes(state_dict: dict[str, torch.Tensor]) -> bytes
 
 
 def serialized_bytes_to_state_dict(raw: bytes, template: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    """Reconstruct a state_dict from raw bytes using a template state_dict."""
+    """Rebuild ordered tensors from bytes using a model template.
+
+    The byte payload and matching template come from the update protocol; the
+    result is a state dictionary for a model loader.
+    """
     flat = np.frombuffer(raw, dtype=np.float32)
     result: dict[str, torch.Tensor] = {}
     offset = 0
@@ -34,9 +38,11 @@ def serialized_bytes_to_state_dict(raw: bytes, template: dict[str, torch.Tensor]
 
 
 def tensor_to_flat_list(tensor: torch.Tensor) -> list[float]:
+    """Convert one model tensor to a CPU-backed flattened JSON-ready list."""
     return tensor.detach().cpu().numpy().astype(float).ravel().tolist()
 
 
 def flat_list_to_tensor(values: list[float], shape: tuple[int, ...]) -> torch.Tensor:
+    """Reshape protocol values to the requested tensor shape for model loading."""
     arr = np.asarray(values, dtype=np.float32).reshape(shape)
     return torch.tensor(arr)

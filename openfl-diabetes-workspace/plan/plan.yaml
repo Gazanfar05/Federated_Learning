@@ -1,4 +1,5 @@
 aggregator:
+  # Persist model states and round tensors locally; capture lifecycle events.
   settings:
     best_state_path: save/best.pbuf
     db_store_rounds: 2
@@ -6,10 +7,11 @@ aggregator:
     last_state_path: save/last.pbuf
     persist_checkpoint: true
     persistent_db_path: local_state/tensor.db
-    rounds_to_train: 3
+    rounds_to_train: 1
     write_logs: false
   template: src.event_components.EventAggregator
 assigner:
+  # Run training and validations in the learning group; evaluation group is disabled.
   settings:
     task_groups:
     - name: learning
@@ -24,21 +26,26 @@ assigner:
       - aggregated_model_validation
   template: openfl.component.RandomGroupedAssigner
 collaborator:
+  # Collaborators reset optimizer state and send full parameter updates each round.
   settings:
     db_store_rounds: 1
     opt_treatment: RESET
     use_delta_updates: false
   template: src.event_components.EventCollaborator
 compression_pipeline:
+  # Keep model tensors uncompressed for this local experiment.
   settings: {}
   template: openfl.pipelines.NoCompressionPipeline
 data_loader:
+  # Load each collaborator's private CSV and build its local train/validation split.
   settings:
     batch_size: 32
+    balance_classes: true
     validation_fraction: 0.2
     random_seed: 42
   template: src.dataloader.DiabetesDataLoader
 network:
+  # Secure gRPC transport connects collaborators to the aggregator endpoint.
   settings:
     agg_addr: Gazanfars-MacBook-Pro.local
     agg_port: 58931
@@ -51,11 +58,13 @@ network:
     use_tls: true
   template: openfl.federation.Network
 task_runner:
+  # CPU MLP training settings consumed by the configured runner.
   settings:
     device: cpu
     learning_rate: 0.001
   template: src.taskrunner.DiabetesTaskRunner
 tasks:
+  # OpenFL dispatches these functions according to the assigner groups above.
   aggregated_model_validation:
     function: validate_task
     kwargs:

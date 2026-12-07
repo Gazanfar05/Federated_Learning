@@ -10,6 +10,11 @@ def build_auth_payload(
     status: str | None = None,
     certificate_identity: str | None = None,
 ):
+    """Build the optional-field registration/heartbeat request body.
+
+    Inputs are client and round context from authentication callers. The
+    returned dictionary is JSON-ready and is passed to the auth HTTP endpoint.
+    """
     payload = {
         "client_id": client_id,
         "certificate_identity": certificate_identity or client_id,
@@ -32,7 +37,29 @@ def build_update_payload(
     raw_update: Any | None = None,
     reference_model: Any | None = None,
 ):
+    """Assemble a timestamped, transport-ready model update payload.
+
+    Args:
+        client_id, round_id, model_version: Identity and model context from the
+            round coordinator.
+        protected_update: Update representation to submit.
+        num_samples: Training sample count from the local training result.
+        privacy_metadata: Caller-supplied privacy summary (accepted for API
+            compatibility; it is not currently included in the output).
+        update_hash: Digest computed by the coordinator.
+        raw_update, reference_model: Optional vectors included for review.
+
+    Returns:
+        A JSON-ready dictionary with normalized vector fields and UTC timestamp;
+        the coordinator passes it to ``ServerClient.submit_update``.
+    """
     def _as_list(value: Any) -> list[float] | Any:
+        """Normalize numeric update data for JSON transport.
+
+        Accepts dictionaries, sequences, or objects exposing ``tolist`` from the
+        caller's update/model values; returns float lists or the unchanged scalar
+        fallback, which is then inserted into the outbound payload.
+        """
         if isinstance(value, dict):
             flattened: list[float] = []
             for nested in value.values():

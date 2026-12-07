@@ -8,6 +8,16 @@ from app.client import Hospital2Client
 
 
 def main() -> int:
+    """Parse CLI options and dispatch validation, health, local, or federated operation.
+
+    Inputs:
+        Command-line flags parsed by argparse, including optional round and dev-mode values.
+    Returns:
+        Process exit code; --check returns nonzero when configuration/data validation fails.
+    Flow:
+        Creates Hospital2Client, runs the selected operation, and prints JSON for one-shot
+        commands; absent a one-shot flag, it enters the client's polling loop.
+    """
     parser = argparse.ArgumentParser(description="Hospital 2 federated learning client")
     parser.add_argument("--check", action="store_true", help="Validate configuration and dataset")
     parser.add_argument("--health", action="store_true", help="Check server health over TLS")

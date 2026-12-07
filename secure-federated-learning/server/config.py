@@ -7,12 +7,19 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+# Resolve project-local environment defaults before constructing Settings below.
 BASE_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BASE_DIR / ".env", override=False)
 
 
 @dataclass(frozen=True)
 class Settings:
+    """Immutable runtime settings loaded from process environment or defaults.
+
+    ``.env`` is read without overriding process values; the singleton is consumed
+    by server startup, coordinator configuration, and OpenFL monitoring adapters.
+    """
+
     server_host: str = os.getenv("SERVER_HOST", "0.0.0.0")
     server_port: int = int(os.getenv("SERVER_PORT", "8443"))
     num_rounds: int = int(os.getenv("NUM_ROUNDS", "5"))

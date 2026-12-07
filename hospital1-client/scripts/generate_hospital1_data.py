@@ -9,10 +9,21 @@ OUTPUT_PATH = Path(__file__).resolve().parents[1] / "data" / "hospital1.csv"
 
 
 def generate_hospital1_dataset(path: str | Path | None = None) -> Path:
+    """Generate a deterministic synthetic diabetes-schema CSV for Hospital 01.
+
+    Args:
+        path: Optional destination; otherwise writes to the client data directory.
+
+    Returns:
+        Destination ``Path`` after writing 600 seeded synthetic records.
+        ``prepare_dataset.py`` and the client dataset loader consume this schema.
+    """
     out = Path(path) if path is not None else OUTPUT_PATH
     out.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
     rows = []
+    # Seeded feature distributions and a sampled risk label make repeatable
+    # synthetic records; these values are demonstration data, not patient data.
     for _ in range(600):
         pregnancies = int(rng.integers(0, 10))
         glucose = int(rng.normal(120, 25))

@@ -39,7 +39,11 @@ HOSPITALS = {
 
 
 def inverse_normal_cdf(probability: np.ndarray) -> np.ndarray:
-    """Acklam's rational approximation for the standard normal quantile."""
+    """Convert bounded probabilities to normal quantiles for copula sampling.
+
+    The Gaussian-copula sampler supplies rank probabilities; this approximation
+    returns the latent standard-normal values used to model feature dependence.
+    """
     p = np.clip(probability, 1e-10, 1 - 1e-10)
     a = np.array(
         [-39.6968302866538, 220.946098424521, -275.928510446969,
@@ -76,6 +80,11 @@ def inverse_normal_cdf(probability: np.ndarray) -> np.ndarray:
 
 
 def read_csv(path: Path) -> list[dict[str, str]]:
+    """Read a source hospital CSV with the exact diabetes feature/target schema.
+
+    ``path`` is selected from ``HOSPITALS``; the validated row dictionaries feed
+    ``source_matrix`` before sampling.
+    """
     with path.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         if reader.fieldnames != SCHEMA:
@@ -87,6 +96,7 @@ def read_csv(path: Path) -> list[dict[str, str]]:
 
 
 def source_matrix(rows: list[dict[str, str]]) -> tuple[np.ndarray, np.ndarray]:
+    """Convert validated source rows into feature and binary-outcome arrays."""
     values = np.array([[float(row[column]) for column in FEATURES] for row in rows], dtype=float)
     outcomes = np.array([int(row["Outcome"]) for row in rows], dtype=int)
     if not np.isin(outcomes, [0, 1]).all():
@@ -95,7 +105,15 @@ def source_matrix(rows: list[dict[str, str]]) -> tuple[np.ndarray, np.ndarray]:
 
 
 def gaussian_copula_sample(values: np.ndarray, outcomes: np.ndarray, count: int, rng: np.random.Generator) -> np.ndarray:
+    """Generate one hospital's synthetic rows from its empirical distributions.
+
+    ``values`` and ``outcomes`` come from ``source_matrix``; the supplied count
+    and seeded generator control output size and reproducibility. The returned
+    matrix has the configured feature order plus outcome and is written by
+    ``main`` through ``write_csv``.
+    """
     class_counts = np.bincount(outcomes, minlength=2)
+    # Preserve the source hospital's observed outcome prevalence.
     class_probability = class_counts[1] / len(outcomes)
     generated_outcomes = rng.binomial(1, class_probability, count)
     generated = np.empty((count, len(FEATURES)), dtype=float)
@@ -105,6 +123,8 @@ def gaussian_copula_sample(values: np.ndarray, outcomes: np.ndarray, count: int,
         source = values[outcomes == label]
         if len(source) < 3 or not len(output_indices):
             continue
+        # Convert empirical feature ranks to latent normal scores before modeling
+        # their correlation, then map sampled scores back through source quantiles.
         ranks = np.empty_like(source)
         for column in range(source.shape[1]):
             order = np.argsort(source[:, column], kind="mergesort")
@@ -114,6 +134,8 @@ def gaussian_copula_sample(values: np.ndarray, outcomes: np.ndarray, count: int,
         latent = inverse_normal_cdf(ranks)
         correlation = np.corrcoef(latent, rowvar=False)
         correlation = np.nan_to_num(correlation, nan=0.0)
+        # Shrink and project the estimate so finite-sample noise remains usable
+        # as a positive-definite multivariate-normal covariance matrix.
         correlation = 0.95 * correlation + 0.05 * np.eye(len(FEATURES))
         eigenvalues, eigenvectors = np.linalg.eigh(correlation)
         correlation = (eigenvectors * np.maximum(eigenvalues, 1e-6)) @ eigenvectors.T
@@ -136,6 +158,7 @@ def gaussian_copula_sample(values: np.ndarray, outcomes: np.ndarray, count: int,
 
 
 def write_csv(path: Path, matrix: np.ndarray) -> None:
+    """Write a generated feature/outcome matrix using the stable CSV schema."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
@@ -148,10 +171,17 @@ def write_csv(path: Path, matrix: np.ndarray) -> None:
 
 
 def sha256(path: Path) -> str:
+    """Return a source file's SHA-256 digest for baseline provenance checks."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def main() -> int:
+    """Generate per-hospital synthetic CSVs, preserve baselines, and save a manifest.
+
+    CLI options choose output root, count, and seed; the source paths come from
+    ``HOSPITALS``. This orchestrates parsing, copula sampling, CSV writing, and
+    provenance recording, then prints a summary and returns the process status.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-count", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=20261019)

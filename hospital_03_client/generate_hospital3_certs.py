@@ -10,10 +10,12 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 ROOT = Path(__file__).resolve().parent
 CERTS_DIR = ROOT / "certificates"
+# Generated files are the CA and client identity paths consumed by app/config.py and networking.py.
 CERTS_DIR.mkdir(exist_ok=True)
 
 
 def build_ca_cert() -> tuple[rsa.RSAPrivateKey, x509.Certificate]:
+    """Create a self-signed Hospital 3 root CA key/certificate for the local mTLS identity."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = issuer = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, "Hospital 3 Root CA"),
@@ -45,6 +47,7 @@ def build_ca_cert() -> tuple[rsa.RSAPrivateKey, x509.Certificate]:
 
 
 def build_client_cert(ca_key: rsa.RSAPrivateKey, ca_cert: x509.Certificate) -> tuple[rsa.RSAPrivateKey, x509.Certificate]:
+    """Issue a hospital_03 client-auth certificate using the supplied CA key/certificate."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, "hospital_03"),
@@ -79,10 +82,12 @@ def build_client_cert(ca_key: rsa.RSAPrivateKey, ca_cert: x509.Certificate) -> t
 
 
 def write_pem(path: Path, data: bytes) -> None:
+    """Write PEM-encoded certificate or key bytes to the target path used by networking configuration."""
     path.write_bytes(data)
 
 
 if __name__ == "__main__":
+    # Standalone entry point: create a CA, issue its client certificate, then write the PEM artifacts.
     ca_key, ca_cert = build_ca_cert()
     client_key, client_cert = build_client_cert(ca_key, ca_cert)
 

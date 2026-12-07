@@ -4,7 +4,17 @@ import numpy as np
 
 
 def clip_update(update, clipping_norm: float):
-    """Clip a flat update tensor or vector to have L2 norm <= clipping_norm."""
+    """Scale an update to the requested global L2 norm when it exceeds the limit.
+
+    Args:
+        update: Numeric vector/array or mapping of named parameter arrays.
+        clipping_norm: Positive maximum L2 norm selected by the caller.
+
+    Returns:
+        ``(update_or_clipped_value, metadata)`` with original/result norms and
+        whether clipping occurred; the coordinator uses the vector and logs the
+        metadata before building the outbound update.
+    """
     if clipping_norm <= 0:
         raise ValueError("clipping_norm must be positive")
     if isinstance(update, dict):

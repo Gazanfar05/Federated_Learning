@@ -10,6 +10,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from server.security.certificates import generate_dev_certificates
 
 
+# This executable entrypoint creates demo credentials and prints paths for setup.
 if __name__ == "__main__":
     result = generate_dev_certificates(PROJECT_ROOT)
     print("Certificates generated successfully:")

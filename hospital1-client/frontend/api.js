@@ -1,12 +1,26 @@
 const HospitalApi = (() => {
+  // Shared browser API layer: endpoint methods below return the normalized
+  // request result consumed by portal state updates and renderers.
   const config = window.HOSPITAL_CONFIG;
 
+  /**
+   * Join the configured API base URL to a relative or absolute-path endpoint.
+   * @param {string} endpoint Route passed by request or an endpoint helper.
+   * @returns {string} Fully qualified URL consumed by request's fetch call.
+   */
   function buildUrl(endpoint) {
     const normalizedBase = config.apiBaseUrl.replace(/\/+$/, '');
     const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
     return `${normalizedBase}${normalizedEndpoint}`;
   }
 
+  /**
+   * Send a timed fetch request and normalize HTTP/network failures.
+   * @param {string} endpoint API route passed by a named endpoint helper.
+   * @param {object} options Optional method, headers, body, and timeout.
+   * @returns {Promise<object>} Result with ok/status/data or error/endpoint;
+   *   callers store the result in portal state and render it.
+   */
   async function request(endpoint, options = {}) {
     const timeoutMs = options.timeoutMs ?? config.timeoutMs;
     const controller = new AbortController();
@@ -57,6 +71,12 @@ const HospitalApi = (() => {
     }
   }
 
+  /**
+   * Convert a display value to text, stripping angle brackets from strings.
+   * @param {*} value Backend or UI value to render.
+   * @param {string} fallback Replacement for empty or stripped values.
+   * @returns {string} Display-safe text used by UI templates.
+   */
   function safeText(value, fallback = 'Not available') {
     if (value === null || value === undefined || value === '') return fallback;
     if (typeof value === 'string') {
@@ -66,6 +86,11 @@ const HospitalApi = (() => {
     return String(value);
   }
 
+  /**
+   * Format a backend timestamp for human-readable timeline display.
+   * @param {*} value Timestamp string/date-compatible value from API events.
+   * @returns {string} Localized date, original invalid value, or "Unknown".
+   */
   function timestampLabel(value) {
     if (!value) return 'Unknown';
     const date = new Date(value);
@@ -79,34 +104,42 @@ const HospitalApi = (() => {
     });
   }
 
+  /** Request /health; return its normalized result to fetchAll for state.health. */
   async function getHealth() {
     return request('/health');
   }
 
+  /** Request training status; fetchAll stores the normalized result in state. */
   async function getTrainingStatus() {
     return request('/training/status');
   }
 
+  /** Request Hospital 01 model metadata; fetchAll stores the normalized result. */
   async function getModelMetadata() {
     return request('/training/model?client_id=hospital_01');
   }
 
+  /** Request client monitoring data; fetchAll stores the normalized result. */
   async function getMonitoringClients() {
     return request('/monitoring/clients');
   }
 
+  /** Request round monitoring data; fetchAll stores the normalized result. */
   async function getMonitoringRound() {
     return request('/monitoring/round');
   }
 
+  /** Request monitoring metrics; fetchAll stores the normalized result. */
   async function getMonitoringMetrics() {
     return request('/monitoring/metrics');
   }
 
+  /** Request privacy monitoring data; fetchAll stores the normalized result. */
   async function getMonitoringPrivacy() {
     return request('/monitoring/privacy');
   }
 
+  /** Request anomaly data; fetchAll stores the normalized result. */
   async function getMonitoringAnomalies() {
     return request('/monitoring/anomalies');
   }

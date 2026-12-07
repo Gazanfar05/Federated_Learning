@@ -11,6 +11,20 @@ from client.utils.metrics import compute_classification_metrics, update_norm
 
 
 def train_local_model(global_model, local_dataset, epochs: int = 3, learning_rate: float = 0.001, batch_size: int = 32):
+    """Train a copy of the global model on this hospital's local dataset.
+
+    Args:
+        global_model: Global PyTorch model restored by the round coordinator.
+        local_dataset: Feature/label dataset from ``prepare_local_dataset``.
+        epochs, learning_rate, batch_size: Local optimization settings.
+
+    Returns:
+        The trained model plus its state, final training/evaluation metrics, and
+        sample count. ``run_hospital1_round`` uses the model for its delta.
+
+    Calls ``evaluate_model`` after optimization; no local records are returned
+    or sent to the server.
+    """
     model = copy.deepcopy(global_model)
     model.train()
     criterion = nn.BCEWithLogitsLoss()
@@ -48,6 +62,16 @@ def train_local_model(global_model, local_dataset, epochs: int = 3, learning_rat
 
 
 def model_delta(global_model, local_model):
+    """Subtract global parameters from corresponding locally trained state.
+
+    Args:
+        global_model: Round-start model.
+        local_model: Trained model with matching state-dict keys.
+
+    Returns:
+        Mapping from state-dict key to local-minus-global tensor; the coordinator
+        flattens it in sorted key order for clipping and submission.
+    """
     delta = {}
     for name, param in global_model.state_dict().items():
         delta[name] = local_model.state_dict()[name] - param

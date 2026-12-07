@@ -25,10 +25,17 @@ class OpenFLEvents:
     """Read verified, structured OpenFL events from one explicitly configured JSONL file."""
 
     def __init__(self, workspace_dir: Path | str, event_log_file: str = "") -> None:
+        """Store configured workspace and optional JSONL path from settings."""
         self.workspace_dir = Path(workspace_dir).expanduser().resolve()
         self.event_log_file = event_log_file
 
     def inspect(self) -> dict[str, Any]:
+        """Read, validate, and return events from the configured workspace file.
+
+        Paths and file records come from application settings and the JSONL
+        source; ``_configured_path`` and ``_normalize_event`` constrain the data,
+        and the result flows to the OpenFL events monitoring endpoint.
+        """
         result: dict[str, Any] = {
             "events_available": False,
             "source_description": "No structured OpenFL event source configured.",
@@ -74,6 +81,7 @@ class OpenFLEvents:
         return result
 
     def _configured_path(self) -> Path | None:
+        """Resolve the configured event file while preventing workspace escape."""
         if not self.event_log_file:
             return None
         configured = Path(self.event_log_file).expanduser()
@@ -86,6 +94,11 @@ class OpenFLEvents:
 
     @staticmethod
     def _normalize_event(record: Any) -> dict[str, Any] | None:
+        """Validate one decoded JSONL object and retain supported scalar fields.
+
+        ``inspect`` supplies parsed records; valid normalized events are added to
+        its response, while malformed/incomplete records are reported as limits.
+        """
         if not isinstance(record, dict):
             return None
         event_type = record.get("event_type")

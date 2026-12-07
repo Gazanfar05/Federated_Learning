@@ -8,6 +8,7 @@ from app.client import Hospital3Client
 
 
 def main() -> int:
+    """Parse client CLI options, run the selected check/health/train/round flow, and return its exit code."""
     parser = argparse.ArgumentParser(description="Hospital 3 federated learning client")
     parser.add_argument("--check", action="store_true", help="Validate configuration and dataset")
     parser.add_argument("--health", action="store_true", help="Check server health over TLS")

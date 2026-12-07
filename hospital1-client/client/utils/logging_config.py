@@ -7,6 +7,12 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def configure_logging() -> logging.Logger:
+    """Configure and return the shared hospital logger with file and console sinks.
+
+    Reuses existing handlers when configured already; otherwise writes to
+    ``client/logs/hospital1.log`` and standard error. Module initialization stores
+    the returned logger for coordinator and CLI use.
+    """
     logger = logging.getLogger("hospital1")
     logger.setLevel(logging.INFO)
     if logger.handlers:

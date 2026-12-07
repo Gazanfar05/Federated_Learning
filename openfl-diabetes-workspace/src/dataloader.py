@@ -13,7 +13,21 @@ from openfl.federated import PyTorchDataLoader
 class DiabetesDataLoader(PyTorchDataLoader):
     """Load one collaborator's tabular diabetes data and make a local split."""
 
-    def __init__(self, data_path=None, batch_size=32, validation_fraction=0.2, random_seed=42, **kwargs):
+    def __init__(
+        self,
+        data_path=None,
+        batch_size=32,
+        validation_fraction=0.2,
+        random_seed=42,
+        balance_classes=False,
+        **kwargs,
+    ):
+        """Load the collaborator CSV and prepare its local training/validation arrays.
+
+        OpenFL supplies these settings from ``plan/plan.yaml``; ``data_path`` is
+        resolved from the collaborator entry in ``plan/data.yaml``. The prepared
+        arrays and metadata are consumed by the task runner during local rounds.
+        """
         super().__init__(batch_size=batch_size, random_seed=random_seed, **kwargs)
         self.feature_shape = [8]
         self.num_classes = 2
@@ -35,15 +49,27 @@ class DiabetesDataLoader(PyTorchDataLoader):
         self.y_train = labels[train_idx].astype(np.float32)
         self.X_valid = ((features[valid_idx] - mean) / scale).astype(np.float32)
         self.y_valid = labels[valid_idx].astype(np.float32)
+        if balance_classes:
+            self.X_train, self.y_train = _balance_training_classes(
+                self.X_train, self.y_train, random_seed
+            )
 
     def get_feature_shape(self):
+        """Return the eight-feature shape requested by OpenFL when building tasks."""
         return self.feature_shape
 
     def get_num_classes(self):
+        """Return the binary class count requested by OpenFL task setup."""
         return self.num_classes
 
 
 def _read_diabetes_csv(path):
+    """Read and validate one collaborator CSV, returning feature and outcome arrays.
+
+    ``path`` comes from the configured collaborator data location. Numeric parsing,
+    header/row checks, and binary-target checks happen here before the loader splits
+    the arrays for local training and validation.
+    """
     if not path.is_file():
         raise FileNotFoundError(f"Collaborator data file does not exist: {path}")
     with path.open(newline="", encoding="utf-8-sig") as csv_file:
@@ -71,3 +97,23 @@ def _read_diabetes_csv(path):
         values.append(numeric)
         targets.append(target)
     return np.asarray(values, dtype=np.float32), np.asarray(targets, dtype=np.float32)
+
+
+def _balance_training_classes(features, labels, random_seed):
+    """Balance the training subset by seeded oversampling when both classes exist.
+
+    Inputs are the locally standardized training arrays and the configured seed;
+    the function returns shuffled arrays for the task runner without changing
+    validation data.
+    """
+    classes, counts = np.unique(labels, return_counts=True)
+    if len(classes) != 2 or counts[0] == counts[1]:
+        return features, labels
+    target_count = int(max(counts))
+    rng = np.random.default_rng(random_seed)
+    indices = np.concatenate([
+        rng.choice(np.flatnonzero(labels == class_id), target_count, replace=True)
+        for class_id in classes
+    ])
+    rng.shuffle(indices)
+    return features[indices], labels[indices]

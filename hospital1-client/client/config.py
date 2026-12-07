@@ -15,6 +15,19 @@ else:
 
 
 def get_env(name: str, default: str | None = None) -> str:
+    """Read an environment setting, using its configured default if provided.
+
+    Args:
+        name: Variable name looked up in the process environment after loading
+            ``.env`` or ``.env.example`` from the client root.
+        default: Fallback string; omitted values are treated as required.
+
+    Returns:
+        The selected string value; missing required values raise ``RuntimeError``.
+
+    Called during module initialization to populate the client configuration
+    constants consumed by API, training, and orchestration modules.
+    """
     value = os.getenv(name, default)
     if value is None:
         raise RuntimeError(f"Missing required environment variable: {name}")
@@ -40,6 +53,11 @@ DATA_SPLIT_SEED = int(get_env("DATA_SPLIT_SEED", "42"))
 
 
 def ensure_paths() -> None:
+    """Verify configured certificates, key, and dataset exist on disk.
+
+    Called by: No current in-scope caller; raises ``FileNotFoundError`` for the
+    first missing path rather than returning a status value.
+    """
     for p in [CA_CERT, CLIENT_CERT, CLIENT_KEY, DATA_PATH]:
         if not os.path.exists(p):
             raise FileNotFoundError(f"Required path does not exist: {p}")

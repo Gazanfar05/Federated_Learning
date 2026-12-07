@@ -4,11 +4,11 @@ import ssl
 
 
 def build_ssl_context(ca_file: str, cert_file: str, key_file: str) -> ssl.SSLContext:
-    """Configure TLS 1.3 with mutual TLS verification for the server.
+    """Create the server TLS 1.3 context with required client-certificate checks.
 
-    IMPORTANT: TLS protects in-transit communication but not the confidentiality of a
-    plaintext update once it is decrypted on the server. Secure aggregation is a
-    separate layer.
+    The paths come from settings; Python SSL loads the CA and server credentials,
+    and the returned context is passed to the Uvicorn transport. TLS protects
+    transport, not plaintext updates after decryption.
     """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3

@@ -40,6 +40,12 @@ class OpenFLLifecycleCallback(Callback):
         workspace_dir: str | Path | None = None,
         event_log_file: str | None = None,
     ) -> None:
+        """Validate callback identity and resolve its workspace-local event file.
+
+        OpenFL's aggregator/collaborator wrappers pass the role, optional
+        collaborator name, and plan/environment paths; the resolved callback
+        writes lifecycle records when OpenFL invokes its hooks.
+        """
         super().__init__()
         if role not in {"aggregator", "collaborator"}:
             raise ValueError("role must be 'aggregator' or 'collaborator'")
@@ -55,28 +61,35 @@ class OpenFLLifecycleCallback(Callback):
         self.event_log_path = self._resolve_event_log(event_log_file)
 
     def on_experiment_begin(self, logs: Any = None) -> None:
+        """Record aggregator startup when OpenFL begins the experiment."""
         if self.role == "aggregator":
             self._emit("aggregator_started", "OpenFL aggregator experiment started")
 
     def on_round_begin(self, round_num: int, logs: Any = None) -> None:
+        """Record the round OpenFL has just started."""
         self._emit_round("round_started", round_num, "OpenFL round started")
 
     def on_task_begin(self, task_name: str, round_num: int, logs: Any = None) -> None:
+        """Record collaborator local-task startup; aggregator task hooks are ignored."""
         if self.role == "collaborator":
             self._emit_round("local_training_started", round_num, "OpenFL collaborator task started")
 
     def on_task_end(self, task_name: str, round_num: int, logs: Any = None) -> None:
+        """Record collaborator task completion for the active OpenFL round."""
         if self.role == "collaborator":
             self._emit_round("task_completed", round_num, "OpenFL collaborator task completed")
 
     def on_round_end(self, round_num: int, logs: Any = None) -> None:
+        """Record completion of the OpenFL round."""
         self._emit_round("round_completed", round_num, "OpenFL round completed")
 
     def on_experiment_end(self, logs: Any = None) -> None:
+        """Record aggregator experiment shutdown when OpenFL ends the run."""
         if self.role == "aggregator":
             self._emit("experiment_ended", "OpenFL aggregator experiment ended")
 
     def _emit_round(self, event_type: str, round_num: int, message: str) -> None:
+        """Validate OpenFL's round number and forward one round-scoped event."""
         if not isinstance(round_num, int) or isinstance(round_num, bool) or round_num < 0:
             raise ValueError("round_num must be a nonnegative integer")
         self._emit(event_type, message, round_number=round_num)
@@ -88,6 +101,12 @@ class OpenFLLifecycleCallback(Callback):
         *,
         round_number: int | None = None,
     ) -> None:
+        """Append one bounded JSONL event for the monitoring endpoint to read.
+
+        Hook details provide the event type/message and optional round; the
+        callback identity is added here before the record is written atomically
+        as a single append. Write failures are surfaced to OpenFL as runtime errors.
+        """
         if event_type not in _EVENT_TYPES:
             raise ValueError(f"Unsupported lifecycle event type: {event_type}")
 
@@ -120,10 +139,12 @@ class OpenFLLifecycleCallback(Callback):
 
     @staticmethod
     def _resolve_workspace(workspace_dir: str | Path | None) -> Path:
+        """Resolve the workspace from the plan argument, environment, or cwd."""
         configured = workspace_dir or os.getenv("OPENFL_WORKSPACE_DIR") or Path.cwd()
         return Path(configured).expanduser().resolve()
 
     def _resolve_event_log(self, event_log_file: str | None) -> Path:
+        """Resolve the configured/default JSONL path and keep it inside workspace."""
         configured = event_log_file or os.getenv("OPENFL_EVENT_LOG_FILE") or _DEFAULT_EVENT_LOG
         candidate = Path(configured).expanduser()
         path = (self.workspace_dir / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()

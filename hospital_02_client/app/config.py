@@ -8,14 +8,26 @@ try:
     from dotenv import load_dotenv
 except ModuleNotFoundError:  # pragma: no cover - optional dependency for runtime convenience
     def load_dotenv(*args, **kwargs):  # type: ignore[no-redef]
+        """Provide a no-op when python-dotenv is unavailable."""
         return False
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+# Load the client-local environment file before the configuration factory reads variables.
 load_dotenv(ROOT_DIR / ".env")
 
 
 def _env_bool(name: str, default: bool) -> bool:
+    """Parse a conventional true token from an environment variable.
+
+    Args:
+        name: Environment variable name.
+        default: Value used only when the variable is unset.
+    Returns:
+        True for 1/true/yes/on (case-insensitive), otherwise False.
+    Flow:
+        ClientConfig.from_env uses this for boolean runtime switches.
+    """
     value = os.getenv(name)
     if value is None:
         return default
@@ -23,6 +35,14 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 def _path_from_env(name: str, default: str) -> Path:
+    """Resolve a configured path relative to the client root unless already absolute.
+
+    Args:
+        name: Environment variable containing a path override.
+        default: Client-root-relative fallback path.
+    Returns:
+        A normalized absolute Path used by ClientConfig.from_env.
+    """
     raw = os.getenv(name, default)
     path = Path(raw)
     if not path.is_absolute():
@@ -32,6 +52,8 @@ def _path_from_env(name: str, default: str) -> Path:
 
 @dataclass(frozen=True)
 class ClientConfig:
+    """Immutable runtime settings, with defaults for Hospital 02's client deployment."""
+
     client_id: str = "hospital_02"
     hospital_name: str = "Hospital 2"
     server_url: str = "https://127.0.0.1:8443"
@@ -59,6 +81,13 @@ class ClientConfig:
 
     @classmethod
     def from_env(cls) -> "ClientConfig":
+        """Construct configuration from environment overrides and class defaults.
+
+        Returns:
+            A ClientConfig with numeric, boolean, and path values parsed to their types.
+        Flow:
+            load_config calls this, then creates required output directories.
+        """
         return cls(
             client_id=os.getenv("CLIENT_ID", "hospital_02"),
             hospital_name=os.getenv("HOSPITAL_NAME", "Hospital 2"),
@@ -85,10 +114,22 @@ class ClientConfig:
         )
 
     def ensure_directories(self) -> None:
+        """Create checkpoint and log output directories when they do not yet exist.
+
+        Flow:
+            Called during configuration loading and client initialization.
+        """
         self.checkpoints_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
     def validation_errors(self) -> list[str]:
+        """Check required client identity, URL scheme, and positive runtime bounds.
+
+        Returns:
+            All detected configuration issues; validation continues rather than failing early.
+        Flow:
+            Hospital2Client.validate adds dataset-path availability to this list.
+        """
         errors: list[str] = []
         if self.client_id != "hospital_02":
             errors.append("CLIENT_ID must be hospital_02 for this machine.")
@@ -114,6 +155,11 @@ class ClientConfig:
 
 
 def load_config() -> ClientConfig:
+    """Load environment configuration, prepare output directories, and return it.
+
+    Returns:
+        Ready-to-use ClientConfig consumed by Hospital2Client.
+    """
     config = ClientConfig.from_env()
     config.ensure_directories()
     return config

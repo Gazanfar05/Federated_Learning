@@ -26,6 +26,15 @@ EXPECTED_COLUMNS = [
 
 
 def load_hospital1_csv(path: str | None = None) -> pd.DataFrame:
+    """Load the configured Hospital 01 CSV and require the expected schema.
+
+    Args:
+        path: Optional CSV path; otherwise ``DATA_PATH`` from client config.
+
+    Returns:
+        DataFrame with all required feature and outcome columns. Missing columns
+        raise ``ValueError``; the caller proceeds to local preprocessing.
+    """
     csv_path = path or DATA_PATH
     df = pd.read_csv(csv_path)
     missing = [c for c in EXPECTED_COLUMNS if c not in df.columns]
@@ -35,6 +44,18 @@ def load_hospital1_csv(path: str | None = None) -> pd.DataFrame:
 
 
 def prepare_local_dataset(path: str | None = None, test_size: float = 0.2, val_size: float = 0.2):
+    """Clean, split, standardize, and tensorize the local Hospital 01 records.
+
+    Args:
+        path: Optional input CSV, falling back to ``DATA_PATH``.
+        test_size, val_size: Fractions used for deterministic stratified splits;
+            split randomness is fixed by ``DATA_SPLIT_SEED``.
+
+    Returns:
+        Mapping of train/validation/test ``TensorDataset`` objects, training-set
+        feature means/stds, and sample counts. The round coordinator trains on
+        the ``train`` entry; validation and test sets remain available to callers.
+    """
     df = load_hospital1_csv(path)
     data = df.copy()
 
@@ -80,6 +101,17 @@ def prepare_local_dataset(path: str | None = None, test_size: float = 0.2, val_s
 
 
 def get_data_loader(dataset, batch_size: int = 32, shuffle: bool = True):
+    """Wrap a dataset in a PyTorch DataLoader with caller-selected batching.
+
+    Args:
+        dataset: PyTorch dataset, normally one returned by
+            ``prepare_local_dataset``.
+        batch_size: Number of examples per batch.
+        shuffle: Whether the loader randomizes example order.
+
+    Returns:
+        DataLoader consumed by a training or evaluation function.
+    """
     return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
 
 

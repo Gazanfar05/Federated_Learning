@@ -1,5 +1,11 @@
 import { clearNode, createElement } from "../utils/dom.js";
 
+/**
+ * Create a responsive SVG drawing surface.
+ * @param {number} width View-box width selected by the chart renderer.
+ * @param {number} height View-box height selected by the chart renderer.
+ * @returns {SVGSVGElement} Empty SVG surface for the renderer to populate and append.
+ */
 function createSvg(width, height) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -8,6 +14,14 @@ function createSvg(width, height) {
   return svg;
 }
 
+/**
+ * Render a numeric series as an SVG line chart, or a readable empty state.
+ * @param {HTMLElement} container DOM target owned by PortalController.
+ * @param {Array<{label?: string, value: number}>} series Evaluation/comparison data from the API.
+ * @param {{emptyText?: string}} options Text shown when there is insufficient chartable data.
+ * @returns {void} Replaces container contents with an SVG or empty-state node.
+ * Called by evaluation and model-comparison refresh flows.
+ */
 export function renderLineChart(container, series, options) {
   clearNode(container);
   if (!series || series.length < 2) {
@@ -59,6 +73,13 @@ export function renderLineChart(container, series, options) {
   container.appendChild(svg);
 }
 
+/**
+ * Render per-feature valid percentages as paired valid/invalid horizontal bar segments.
+ * @param {HTMLElement} container DOM target owned by PortalController.
+ * @param {Array<{name: string, validPercent: number}>} rows Feature aggregates from the local API.
+ * @param {{emptyText?: string}} options Fallback text when no report rows are available.
+ * @returns {void} Replaces container contents with metric bars or an empty-state node.
+ */
 export function renderStackedBars(container, rows, options) {
   clearNode(container);
   if (!rows || !rows.length) {

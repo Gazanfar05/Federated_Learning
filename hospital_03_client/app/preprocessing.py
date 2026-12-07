@@ -12,6 +12,7 @@ from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
 
+# Fixed tabular model schema: these features become the model inputs and Outcome is its binary target.
 FEATURE_COLUMNS = [
     "Pregnancies",
     "Glucose",
@@ -27,6 +28,8 @@ LABEL_COLUMN = "Outcome"
 
 @dataclass
 class PreprocessedData:
+    """Hold train/validation tensors, loaders, schema, and fitted preprocessing transforms for training."""
+
     feature_names: list[str]
     input_dim: int
     train_loader: DataLoader
@@ -40,6 +43,7 @@ class PreprocessedData:
 
 
 def load_dataset(path: str | Path) -> pd.DataFrame:
+    """Read the configured CSV and enforce required columns before preparation consumes the frame."""
     frame = pd.read_csv(path)
     missing = [column for column in FEATURE_COLUMNS + [LABEL_COLUMN] if column not in frame.columns]
     if missing:
@@ -48,6 +52,7 @@ def load_dataset(path: str | Path) -> pd.DataFrame:
 
 
 def prepare_data(path: str | Path, batch_size: int, validation_ratio: float = 0.2, seed: int = 42) -> PreprocessedData:
+    """Split the CSV data, fit imputation/scaling on training rows, and return tensors/loaders to the trainer."""
     frame = load_dataset(path)
     features = frame[FEATURE_COLUMNS].copy()
     labels = frame[LABEL_COLUMN].astype(np.float32).to_numpy()

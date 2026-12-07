@@ -1,0 +1,28 @@
+{"event_type":"aggregator_started","timestamp":"2026-11-15T16:20:32.795517+00:00","message":"OpenFL aggregator experiment started"}
+{"event_type":"round_started","timestamp":"2026-11-15T16:20:32.796176+00:00","message":"OpenFL round started","round_number":0}
+{"event_type":"round_started","timestamp":"2026-11-15T16:20:33.310049+00:00","message":"OpenFL round started","round_number":0,"collaborator_id":"hospital_01"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:33.334455+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_01"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:33.414500+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_01"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:33.429553+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_01"}
+{"event_type":"round_started","timestamp":"2026-11-15T16:20:33.441980+00:00","message":"OpenFL round started","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"round_started","timestamp":"2026-11-15T16:20:33.444924+00:00","message":"OpenFL round started","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:33.462951+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:33.466788+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:33.636538+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:33.649359+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:33.651794+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:33.665684+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:36.831770+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:36.849195+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:36.998804+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"round_completed","timestamp":"2026-11-15T16:20:37.014391+00:00","message":"OpenFL round completed","round_number":0,"collaborator_id":"hospital_03"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:37.306013+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:37.321176+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:37.416282+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"round_completed","timestamp":"2026-11-15T16:20:37.425233+00:00","message":"OpenFL round completed","round_number":0,"collaborator_id":"hospital_02"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:37.445974+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_01"}
+{"event_type":"local_training_started","timestamp":"2026-11-15T16:20:37.457302+00:00","message":"OpenFL collaborator task started","round_number":0,"collaborator_id":"hospital_01"}
+{"event_type":"task_completed","timestamp":"2026-11-15T16:20:37.485058+00:00","message":"OpenFL collaborator task completed","round_number":0,"collaborator_id":"hospital_01"}
+{"event_type":"round_completed","timestamp":"2026-11-15T16:20:37.531857+00:00","message":"OpenFL round completed","round_number":0}
+{"event_type":"experiment_ended","timestamp":"2026-11-15T16:20:37.534420+00:00","message":"OpenFL aggregator experiment ended"}
+{"event_type":"round_completed","timestamp":"2026-11-15T16:20:37.535882+00:00","message":"OpenFL round completed","round_number":0,"collaborator_id":"hospital_01"}

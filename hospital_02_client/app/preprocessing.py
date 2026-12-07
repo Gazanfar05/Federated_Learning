@@ -22,11 +22,14 @@ FEATURE_COLUMNS = [
     "DiabetesPedigreeFunction",
     "Age",
 ]
+# The order here is also the model input-vector order used by the round protocol.
 LABEL_COLUMN = "Outcome"
 
 
 @dataclass
 class PreprocessedData:
+    """Prepared loaders, arrays, and fitted transforms for one local dataset split."""
+
     feature_names: list[str]
     input_dim: int
     train_loader: DataLoader
@@ -40,6 +43,15 @@ class PreprocessedData:
 
 
 def load_dataset(path: str | Path) -> pd.DataFrame:
+    """Read the client CSV and require all configured feature and outcome columns.
+
+    Args:
+        path: Dataset path resolved by ClientConfig.
+    Returns:
+        Raw pandas frame with the expected diabetes columns.
+    Flow:
+        Called first by prepare_data before splitting and fitting transforms.
+    """
     frame = pd.read_csv(path)
     missing = [column for column in FEATURE_COLUMNS + [LABEL_COLUMN] if column not in frame.columns]
     if missing:
@@ -48,6 +60,18 @@ def load_dataset(path: str | Path) -> pd.DataFrame:
 
 
 def prepare_data(path: str | Path, batch_size: int, validation_ratio: float = 0.2, seed: int = 42) -> PreprocessedData:
+    """Split, impute, scale, and batch the configured local diabetes dataset.
+
+    Args:
+        path: Local CSV path from ClientConfig.
+        batch_size: Number of examples per DataLoader batch.
+        validation_ratio: Fraction reserved for validation.
+        seed: Random split seed supplied by client configuration.
+    Returns:
+        PreprocessedData with loaders, transformed arrays, feature order, and fitted transforms.
+    Flow:
+        Hospital2Client caches this result and supplies its loaders to train_local_model.
+    """
     frame = load_dataset(path)
     features = frame[FEATURE_COLUMNS].copy()
     labels = frame[LABEL_COLUMN].astype(np.float32).to_numpy()

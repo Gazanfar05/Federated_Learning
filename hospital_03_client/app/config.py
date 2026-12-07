@@ -4,10 +4,12 @@ from dataclasses import dataclass
 from pathlib import Path
 import os
 
+# Environment settings are loaded once from this client directory; defaults below keep local runs configurable.
 try:
     from dotenv import load_dotenv
 except ModuleNotFoundError:  # pragma: no cover - optional dependency for runtime convenience
     def load_dotenv(*args, **kwargs):  # type: ignore[no-redef]
+        """Allow startup without python-dotenv; configuration then comes from process environment/defaults."""
         return False
 
 
@@ -16,6 +18,7 @@ load_dotenv(ROOT_DIR / ".env")
 
 
 def _env_bool(name: str, default: bool) -> bool:
+    """Parse a boolean environment value, using the supplied fallback when the variable is unset."""
     value = os.getenv(name)
     if value is None:
         return default
@@ -23,6 +26,7 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 def _path_from_env(name: str, default: str) -> Path:
+    """Resolve an environment-provided path against ROOT_DIR unless it is already absolute."""
     raw = os.getenv(name, default)
     path = Path(raw)
     if not path.is_absolute():
@@ -32,6 +36,8 @@ def _path_from_env(name: str, default: str) -> Path:
 
 @dataclass(frozen=True)
 class ClientConfig:
+    """Immutable runtime settings loaded from environment variables or the defaults below."""
+
     client_id: str = "hospital_03"
     hospital_name: str = "Hospital 3"
     server_url: str = "https://127.0.0.1:8443"
@@ -59,6 +65,7 @@ class ClientConfig:
 
     @classmethod
     def from_env(cls) -> "ClientConfig":
+        """Read client, network, data, training, privacy, and retry settings from the environment."""
         return cls(
             client_id=os.getenv("CLIENT_ID", "hospital_03"),
             hospital_name=os.getenv("HOSPITAL_NAME", "Hospital 3"),
@@ -85,10 +92,12 @@ class ClientConfig:
         )
 
     def ensure_directories(self) -> None:
+        """Create configured checkpoint and log directories before client services write to them."""
         self.checkpoints_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
     def validation_errors(self) -> list[str]:
+        """Return configuration constraint failures for startup validation; the CLI reports this list."""
         errors: list[str] = []
         if self.client_id != "hospital_03":
             errors.append("CLIENT_ID must be hospital_03 for this machine.")
@@ -114,6 +123,7 @@ class ClientConfig:
 
 
 def load_config() -> ClientConfig:
+    """Build environment-backed settings, prepare output directories, and return the client configuration."""
     config = ClientConfig.from_env()
     config.ensure_directories()
     return config

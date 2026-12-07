@@ -121,3 +121,71 @@ def test_rejects_mismatched_aggregation_inputs():
     model = DiabetesMLP()
     with pytest.raises(ValueError, match="equal lengths"):
         robust_aggregate(model, [model], [10], [], threshold=0.8)
+
+
+def test_complete_round_passes_actual_anomaly_scores(tmp_path, monkeypatch):
+    coordinator = make_coordinator(tmp_path)
+    initial = coordinator._model_vector().copy()
+    version = coordinator.model_version
+
+    original_aggregate = robust_aggregate
+    captured = {}
+
+    def recording_aggregate(
+        global_model, client_models, sample_counts, anomaly_scores, threshold
+    ):
+        captured["anomaly_scores"] = list(anomaly_scores)
+        return original_aggregate(
+            global_model,
+            client_models,
+            sample_counts,
+            anomaly_scores,
+            threshold=threshold,
+        )
+
+    monkeypatch.setattr(
+        "server.core.coordinator.robust_aggregate",
+        recording_aggregate,
+    )
+
+    coordinator.start_round()
+    round_id = coordinator.state.current_round
+
+    common = {
+        "round_id": round_id,
+        "model_version": version,
+        "update_hash": "sha256-anomaly-regression-test",
+        "timestamp": "2026-11-07T00:00:00Z",
+        "reference_model": initial.tolist(),
+    }
+
+    result1 = coordinator.submit_update({
+        **common,
+        "client_id": "hospital_01",
+        "num_samples": 10,
+        "protected_update": (initial + 0.01).tolist(),
+    })
+
+    result2 = coordinator.submit_update({
+        **common,
+        "client_id": "hospital_02",
+        "num_samples": 30,
+        "protected_update": (initial + 0.02).tolist(),
+    })
+
+    assert result1["accepted"] is True, result1
+    assert result2["accepted"] is True, result2
+
+    stored_scores = [
+        submission.anomaly_score
+        for submission in coordinator.round_store.get(round_id).submissions
+    ]
+
+    completed = coordinator.complete_round("hospital_01", round_id)
+
+    assert completed["status"] == "completed", completed
+    assert captured["anomaly_scores"] == stored_scores
+    assert captured["anomaly_scores"] == [
+        result1["anomaly_score"],
+        result2["anomaly_score"],
+    ]

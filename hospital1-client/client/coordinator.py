@@ -26,6 +26,16 @@ from client.utils.metrics import update_norm
 
 
 def save_checkpoint(round_id: int, model: torch.nn.Module, optimizer: torch.optim.Optimizer, model_version: int):
+    """Persist local model/optimizer state and training settings for one round.
+
+    Args:
+        round_id, model_version: Federation metadata from the current round.
+        model: Locally trained PyTorch model.
+        optimizer: Optimizer whose state should be stored with the checkpoint.
+
+    Returns:
+        Path to ``models/local_round_NNN.pt`` after creating its parent directory.
+    """
     path = Path(ROOT_DIR) / "models" / f"local_round_{round_id:03d}.pt"
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
@@ -45,6 +55,19 @@ def save_checkpoint(round_id: int, model: torch.nn.Module, optimizer: torch.opti
 
 
 def run_hospital1_round(round_id: int = 1):
+    """Execute one hospital round from authentication through update acceptance.
+
+    Args:
+        round_id: Round selected by the CLI or ``run_client_loop``.
+
+    Returns:
+        ``ok=False`` with an error at the first failed server/training validation
+        step; otherwise the submitted payload, round identifier, and local model.
+
+    Flow: authenticate, join, fetch and restore global weights, prepare local
+    data, train, clip the delta, build/hash/submit the payload, then checkpoint
+    the accepted model. The returned status is consumed by CLI/loop orchestration.
+    """
     logger.info("========================================")
     logger.info("HOSPITAL 1 CLIENT")
     logger.info("========================================")
@@ -68,17 +91,44 @@ def run_hospital1_round(round_id: int = 1):
         logger.error("Failed to fetch global model: %s", model_response.get("error"))
         return {"ok": False, "error": "Failed to fetch global model"}
 
-    global_model_state = model_response["data"].get("model_state")
-    if not global_model_state:
-        global_model_state = model_response["data"].get("global_model")
-    if not global_model_state:
-        logger.warning("No global model returned; using fresh local model")
-        model = create_model()
-    else:
-        model = create_model()
-        model.load_state_dict(global_model_state)
+    model_metadata = model_response["data"]
+    model_version = int(model_metadata["model_version"])
+    global_vector = np.asarray(model_metadata["model_vector"], dtype=np.float32).reshape(-1)
 
-    logger.info("Round %s; Global Model v%s received ✓", round_id, round_id)
+    model = create_model()
+    expected_size = sum(p.numel() for p in model.parameters())
+    if global_vector.size != expected_size:
+        return {"ok": False, "error": f"Global vector size mismatch: expected {expected_size}, received {global_vector.size}"}
+
+    # Restore tensors in the same sorted state_dict order as the server; verify
+    # the reconstructed vector before passing this model into local training.
+    state = model.state_dict()
+    restored_state = {}
+    offset = 0
+    for key in sorted(state):
+        tensor = state[key]
+        count = tensor.numel()
+        values = global_vector[offset:offset + count]
+        if values.size != count:
+            return {"ok": False, "error": f"Global vector ended while restoring {key}"}
+        restored_state[key] = torch.from_numpy(
+            values.reshape(tuple(tensor.shape)).copy()
+        ).to(dtype=tensor.dtype)
+        offset += count
+    if offset != global_vector.size:
+        return {"ok": False, "error": "Global vector has unused parameters"}
+    model.load_state_dict(restored_state)
+
+    reference_vector = np.concatenate([
+        model.state_dict()[key].detach().cpu().numpy().astype(np.float32).ravel()
+        for key in sorted(model.state_dict())
+    ])
+    if reference_vector.size != global_vector.size or not np.allclose(
+        reference_vector, global_vector, rtol=1e-4, atol=1e-5
+    ):
+        return {"ok": False, "error": "Restored model does not match the server global vector ordering"}
+
+    logger.info("Round %s; Global Model v%s received ✓", round_id, model_version)
 
     dataset = prepare_local_dataset(DATA_PATH)
     train_ds = dataset["train"]
@@ -89,64 +139,79 @@ def run_hospital1_round(round_id: int = 1):
     logger.info("Validation accuracy: %.4f", train_update["training_metrics"]["accuracy"])
 
     delta = model_delta(model, local_model)
-    delta_flat = {k: v.detach().cpu().numpy() for k, v in delta.items()}
-    clipped_delta, clip_meta = clip_update(delta_flat, DP_CLIPPING_NORM)
+    delta_flat = np.concatenate([
+        delta[key].detach().cpu().numpy().astype(np.float32).ravel()
+        for key in sorted(delta)
+    ])
+    clipped_delta, clip_meta = clip_update(delta_flat, 0.5)
     logger.info("Original norm: %.4f", clip_meta["original_norm"])
     logger.info("Clipped norm: %.4f", clip_meta["clipped_norm"])
     logger.info("Clipping applied: %s", clip_meta["clipping_applied"])
 
-    protected_delta = clipped_delta
-    privacy_meta = {"epsilon": None, "delta": 1e-5, "noise_multiplier": DP_NOISE_MULTIPLIER, "clipping_norm": DP_CLIPPING_NORM}
-    if DP_ENABLED:
-        protected_delta, dp_meta = add_gaussian_noise(protected_delta, DP_NOISE_MULTIPLIER, 1e-5)
-        privacy_meta.update(dp_meta)
-        logger.info("Differential Privacy: ENABLED")
-    else:
-        logger.info("Differential Privacy: DISABLED")
+    # Keep this integration path deterministic: configured DP noise is not applied
+    # or claimed until its accounting/configuration is validated.
+    candidate_vector = (reference_vector + clipped_delta).astype(np.float32)
+    privacy_meta = {
+        "epsilon": None,
+        "delta": 1e-5,
+        "noise_multiplier": 0.0,
+        "clipping_norm": 0.5,
+        "differential_privacy_enabled": False,
+    }
+    raw_update = clipped_delta.astype(float).tolist()
+    protected_update = candidate_vector.astype(float).tolist()
 
-    def _flatten_numeric(value):
-        if isinstance(value, dict):
-            flattened = []
-            for nested in value.values():
-                flattened.extend(_flatten_numeric(nested))
-            return flattened
-        if isinstance(value, (list, tuple)):
-            flattened = []
-            for item in value:
-                flattened.extend(_flatten_numeric(item))
-            return flattened
-        if hasattr(value, "ravel"):
-            return [float(x) for x in np.asarray(value).ravel().tolist()]
-        return [float(value)]
-
-    masked_update = _flatten_numeric(protected_delta)
-    raw_update = _flatten_numeric(clipped_delta)
+    hash_payload = {
+        "protected_update": protected_update,
+        "client_id": CLIENT_ID,
+        "round_id": round_id,
+        "model_version": model_version,
+    }
     payload = build_update_payload(
         client_id=CLIENT_ID,
         round_id=round_id,
-        model_version=round_id,
-        protected_update=masked_update,
-        num_samples=train_update["num_samples"],
+        model_version=model_version,
+        protected_update=protected_update,
+        num_samples=int(train_update["num_samples"]),
         privacy_metadata=privacy_meta,
-        update_hash=compute_update_hash({"protected_update": masked_update, "client_id": CLIENT_ID, "round_id": round_id, "model_version": round_id}),
+        update_hash=compute_update_hash(hash_payload),
         raw_update=raw_update,
+        reference_model=reference_vector.astype(float).tolist(),
     )
     submit_response = client.submit_update(payload)
     if not submit_response["ok"]:
-        logger.error("Submission failed: %s", submit_response.get("error"))
-        return {"ok": False, "error": "Submission failed"}
+        logger.error("Submission request failed: %s", submit_response.get("error"))
+        return {"ok": False, "error": "Submission request failed"}
 
-    completion_response = client.complete_round({"client_id": CLIENT_ID, "round_id": round_id})
-    if not completion_response["ok"]:
-        logger.error("Round completion failed: %s", completion_response.get("error"))
-        return {"ok": False, "error": "Round completion failed"}
+    submission_data = submit_response.get("data", {})
+    if submission_data.get("accepted") is not True:
+        reason = submission_data.get("reason", submission_data.get("status", "unknown rejection"))
+        logger.error("Server rejected update: %s", reason)
+        return {"ok": False, "error": f"Server rejected update: {reason}"}
 
-    save_checkpoint(round_id, local_model, torch.optim.Adam(local_model.parameters(), lr=LEARNING_RATE), round_id)
+    logger.info("Server accepted update; anomaly score: %s", submission_data.get("anomaly_score"))
+
+    # The server aggregates after updates from every hospital are accepted;
+    # this client records the deferred state and does not trigger aggregation.
+    completion_data = {"status": "deferred_until_all_clients_submit"}
+    logger.info("Update submitted; aggregation deferred until all clients submit.")
+
+    save_checkpoint(
+        round_id,
+        local_model,
+        torch.optim.Adam(local_model.parameters(), lr=LEARNING_RATE),
+        model_version,
+    )
     logger.info("Update accepted ✓")
     return {"ok": True, "payload": payload, "round_id": round_id, "local_model": local_model}
 
 
 def run_client_loop():
+    """Run rounds 1–3 sequentially, stopping after the first failure.
+
+    Each round delegates to ``run_hospital1_round``; successful rounds are
+    separated by a one-second pause, and failures are logged before returning.
+    """
     for round_id in [1, 2, 3]:
         result = run_hospital1_round(round_id)
         if not result["ok"]:

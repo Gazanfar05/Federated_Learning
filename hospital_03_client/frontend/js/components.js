@@ -1,3 +1,4 @@
+/** Create a DOM node with optional class/text content; render functions use it to build safe text-based UI. */
 export function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -5,6 +6,7 @@ export function element(tag, className, text) {
   return node;
 }
 
+/** Append non-null nodes to a parent and return that parent for composing component trees. */
 export function append(parent, ...children) {
   for (const child of children) {
     if (child) parent.append(child);
@@ -12,6 +14,7 @@ export function append(parent, ...children) {
   return parent;
 }
 
+/** Build a page title block from visible copy and an optional action, returned to the page renderer. */
 export function sectionHeading(eyebrow, title, description, action) {
   const heading = element("div", "section-heading");
   const copy = element("div", "section-heading-copy");
@@ -25,6 +28,7 @@ export function sectionHeading(eyebrow, title, description, action) {
   return heading;
 }
 
+/** Create a titled panel and return its wrapper/header/body insertion points to the caller. */
 export function panel(title, subtitle) {
   const wrapper = element("section", "panel");
   const header = element("div", "panel-header");
@@ -35,6 +39,7 @@ export function panel(title, subtitle) {
   return { wrapper, header, body };
 }
 
+/** Render label/value rows from the supplied tuples, with optional compact layout for page panels. */
 export function definitionList(items, options = {}) {
   const list = element("dl", `definition-list${options.compact ? " compact" : ""}`);
   for (const [label, value, className] of items) {
@@ -45,12 +50,14 @@ export function definitionList(items, options = {}) {
   return list;
 }
 
+/** Render a labeled status pill with a visual variant selected by the calling page. */
 export function statePill(label, variant = "neutral") {
   const pill = element("span", `state-pill ${variant}`);
   append(pill, element("span", "pill-dot"), element("span", "", label));
   return pill;
 }
 
+/** Render a value or a standard unavailable marker, preserving the requested presentation class. */
 export function metadataValue(value, className = "") {
   if (value === undefined || value === null || value === "") {
     return element("span", "muted", "Unavailable");
@@ -58,6 +65,7 @@ export function metadataValue(value, className = "") {
   return element("span", className, String(value));
 }
 
+/** Display coordinator-reported metadata with explicit unavailable/verification caveats; used by integrity view. */
 export function renderModelManifest(metadata) {
   const manifest = panel("Model manifest", "Metadata reported by the coordinator; this is not an artifact manifest.");
   const rows = [
@@ -85,6 +93,7 @@ export function renderModelManifest(metadata) {
   return manifest.wrapper;
 }
 
+/** Render supplied sourced events, or an evidence-aware empty state, then append known source availability cards. */
 export function renderAuditTimeline(events = []) {
   const timeline = panel("Audit timeline", "Structured events are shown only when supplied by a trusted, documented event source.");
   if (events.length) {
@@ -112,6 +121,7 @@ export function renderAuditTimeline(events = []) {
   return timeline.wrapper;
 }
 
+/** Turn one supplied event record into a timeline item with provenance and event details. */
 function renderAuditEvent(event) {
   const item = element("li", "timeline-item");
   const marker = element("span", "timeline-marker");
@@ -139,12 +149,14 @@ function renderAuditEvent(event) {
   return item;
 }
 
+/** Format parseable event timestamps through formatTimestamp while preserving invalid supplied text. */
 function formatEventTimestamp(value) {
   if (!value) return "Timestamp not supplied";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? String(value) : formatTimestamp(date);
 }
 
+/** Create one caller-supplied audit-source availability card for the timeline footer. */
 function sourceCard(title, state, description, variant) {
   const card = element("div", "source-card");
   append(
@@ -156,6 +168,7 @@ function sourceCard(title, state, description, variant) {
   return card;
 }
 
+/** Convert an app health/model snapshot into a status pill for overview and identity pages. */
 export function renderConnectionStatus(snapshot) {
   const { data, error, updatedAt, loading } = snapshot;
   if (loading && !data) return statePill("Checking", "pending");
@@ -165,6 +178,7 @@ export function renderConnectionStatus(snapshot) {
   return statePill("Not checked", "neutral");
 }
 
+/** Format a Date-like value for visible status copy, returning a stable fallback when no value exists. */
 export function formatTimestamp(value) {
   if (!value) return "Never";
   return new Intl.DateTimeFormat(undefined, {

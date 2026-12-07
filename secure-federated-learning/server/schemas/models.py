@@ -4,6 +4,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ModelRequest(BaseModel):
+    """Hospital and round identifiers used to request the current model."""
+
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     client_id: str = Field(..., pattern=r"^hospital_\d{2}$")
@@ -11,6 +13,8 @@ class ModelRequest(BaseModel):
 
 
 class ModelResponse(BaseModel):
+    """Public model metadata returned to an authenticated hospital."""
+
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     client_id: str
@@ -22,6 +26,8 @@ class ModelResponse(BaseModel):
 
 
 class AggregationResult(BaseModel):
+    """Typed summary of one aggregation result for API serialization."""
+
     model_config = ConfigDict(extra="forbid")
 
     round_id: int

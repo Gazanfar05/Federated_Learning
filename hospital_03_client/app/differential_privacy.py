@@ -10,6 +10,8 @@ from .utils import derive_seed
 
 @dataclass
 class PrivacyMetadata:
+    """Record clipping and noise parameters/results returned alongside an update."""
+
     enabled: bool
     clip_norm: float
     epsilon: float
@@ -21,6 +23,7 @@ class PrivacyMetadata:
 
 
 def clip_update(update: np.ndarray, clip_norm: float) -> tuple[np.ndarray, dict[str, float]]:
+    """Flatten and L2-clip an update to clip_norm, returning the vector and norm metadata for client logging."""
     update = np.asarray(update, dtype=np.float32).ravel()
     original_norm = float(np.linalg.norm(update))
     if original_norm <= clip_norm or original_norm == 0.0:
@@ -31,12 +34,14 @@ def clip_update(update: np.ndarray, clip_norm: float) -> tuple[np.ndarray, dict[
 
 
 def gaussian_noise_std(clip_norm: float, epsilon: float, delta: float) -> float:
+    """Compute the Gaussian mechanism's noise scale from configured privacy parameters; invalid bounds yield zero."""
     if epsilon <= 0 or delta <= 0 or delta >= 1:
         return 0.0
     return float((clip_norm * math.sqrt(2.0 * math.log(1.25 / delta))) / epsilon)
 
 
 def apply_differential_privacy(update: np.ndarray, *, enabled: bool, clip_norm: float, epsilon: float, delta: float, seed_parts: tuple[object, ...]) -> tuple[np.ndarray, PrivacyMetadata]:
+    """Clip an update and optionally add seeded Gaussian noise, returning both vector and privacy metadata to round submission."""
     clipped, clip_meta = clip_update(update, clip_norm)
     if not enabled:
         return clipped, PrivacyMetadata(False, clip_norm, epsilon, delta, 0.0, clip_meta["original_norm"], clip_meta["clipped_norm"], 0.0)

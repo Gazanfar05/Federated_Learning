@@ -10,6 +10,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from server.config import settings
 
 
+# Prepare configured runtime directories before starting the application.
 if __name__ == "__main__":
     Path(settings.checkpoint_dir).mkdir(parents=True, exist_ok=True)
     Path(settings.log_dir).mkdir(parents=True, exist_ok=True)

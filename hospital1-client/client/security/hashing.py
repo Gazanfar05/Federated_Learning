@@ -5,6 +5,15 @@ import json
 
 
 def sha256_hex(data):
+    """Return a SHA-256 hex digest of canonical JSON data or stringified input.
+
+    Args:
+        data: Payload or value to identify; mappings/sequences are encoded as
+            sorted compact JSON, while other values use their string form.
+
+    Returns:
+        Lowercase hexadecimal digest for integrity/identity checks.
+    """
     if isinstance(data, (dict, list, tuple)):
         payload = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
     else:
