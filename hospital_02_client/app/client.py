@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from enum import Enum
+import time
 from typing import Any
 
 import numpy as np
@@ -15,7 +16,14 @@ from .networking import AuthenticationError, HospitalAPI
 from .preprocessing import PreprocessedData, prepare_data
 
 from .serialization import compute_update_hash
-from .training import DiabetesMLP, build_model, model_update_vector, train_local_model, vector_to_state_dict
+from .training import (
+    DiabetesMLP,
+    build_model,
+    evaluate_model,
+    model_update_vector,
+    train_local_model,
+    vector_to_state_dict,
+)
 from .utils import flatten_state_dict, set_deterministic_seed, utc_now_iso
 
 
@@ -67,7 +75,8 @@ class Hospital2Client:
         self.checkpoints = CheckpointManager(self.config.checkpoints_dir)
         self.state = ClientState.IDLE
         self.current_round = 0
-        self.current_model_version = 1
+        self.current_model_version = 0
+        self.participated_round: int | None = None
         self.preprocessed: PreprocessedData | None = None
         self.model = build_model()
         self.heartbeat = HeartbeatWorker(self.config.heartbeat_interval, self.api.heartbeat)
@@ -83,6 +92,8 @@ class Hospital2Client:
         errors = self.config.validation_errors()
         if not self.config.data_path.exists():
             errors.append(f"Dataset not found: {self.config.data_path}")
+        if not self.config.test_data_path.exists():
+            errors.append(f"Test dataset not found: {self.config.test_data_path}")
         return errors
 
     def load_data(self) -> PreprocessedData:
@@ -97,6 +108,7 @@ class Hospital2Client:
         self.preprocessed = prepare_data(
             self.config.data_path,
             batch_size=self.config.batch_size,
+            test_path=self.config.test_data_path,
             validation_ratio=self.config.validation_ratio,
             seed=self.config.random_seed,
         )
@@ -232,7 +244,6 @@ class Hospital2Client:
             self.load_data()
         assert self.preprocessed is not None
 
-        self.restore_latest_checkpoint()
         if round_id is None:
             status = self.api.training_status()
             if not status.ok:
@@ -340,8 +351,9 @@ class Hospital2Client:
             raise RuntimeError(response.error or "Update submission failed")
 
         self.state = ClientState.WAITING_FOR_AGGREGATION
-        completion = {"status": "deferred_until_all_clients_submit"}
-        self.logger.info("Update submitted; aggregation deferred until all clients submit.")
+        submission_data = response.data or {}
+        completion = submission_data.get("round_completion", {"status": "waiting_for_all_hospitals"})
+        self.logger.info("Update submitted; server round state: %s", completion.get("status"))
 
         checkpoint = CheckpointState(
             client_id=self.config.client_id,
@@ -363,8 +375,54 @@ class Hospital2Client:
             metrics={"loss": result.loss, "accuracy": result.accuracy, "num_samples": result.num_samples, "clip": clip_meta, "privacy": privacy_meta.__dict__},
         )
         self.checkpoints.save(checkpoint)
+        self.participated_round = round_id
         self.state = ClientState.ROUND_COMPLETE
-        return {"round_id": round_id, "submission": response.data, "completion": completion.data, "metrics": checkpoint.metrics}
+        return {"round_id": round_id, "submission": submission_data, "completion": completion, "metrics": checkpoint.metrics}
+
+    def evaluate_global_model(self, round_id: int, model_version: int) -> dict[str, Any]:
+        """Download the aggregated model, test it locally, and report only aggregate metrics."""
+        if self.preprocessed is None:
+            self.load_data()
+        assert self.preprocessed is not None
+        response = self.api.fetch_model_metadata()
+        if not response.ok:
+            raise RuntimeError(response.error or "Unable to download the global model")
+        metadata = response.data or {}
+        received_version = int(metadata.get("model_version", 0))
+        if received_version != model_version:
+            raise RuntimeError("Coordinator model version changed during local evaluation.")
+
+        self._prepare_model(self.preprocessed.input_dim)
+        vector = np.asarray(metadata.get("model_vector", []), dtype=np.float32).ravel()
+        self.model.load_state_dict(vector_to_state_dict(self.model, vector))
+        self.model.eval()
+        loss, accuracy = evaluate_model(self.model, self.preprocessed.val_loader)
+        test_samples = len(self.preprocessed.val_loader.dataset)
+        report = self.api.submit_evaluation(
+            {
+                "client_id": self.config.client_id,
+                "round_id": round_id,
+                "model_version": model_version,
+                "test_samples": test_samples,
+                "accuracy": accuracy,
+                "loss": loss,
+            }
+        )
+        if not report.ok:
+            raise RuntimeError(report.error or "Unable to report local test metrics")
+
+        self.current_model_version = model_version
+        checkpoint = CheckpointState(
+            client_id=self.config.client_id,
+            round_id=round_id,
+            model_version=model_version,
+            model_state_dict=self.model.state_dict(),
+            optimizer_state_dict=None,
+            config={"data_path": str(self.config.data_path), "test_data_path": str(self.config.test_data_path)},
+            metrics={"test_samples": test_samples, "accuracy": accuracy, "loss": loss},
+        )
+        self.checkpoints.save(checkpoint)
+        return {"test_samples": test_samples, "accuracy": accuracy, "loss": loss}
 
     def start_heartbeat(self) -> None:
         """Start periodic API heartbeats that report the current lifecycle state.
@@ -396,13 +454,36 @@ class Hospital2Client:
             while True:
                 status = self.api.training_status()
                 if not status.ok:
+                    self.logger.error("Coordinator status failed: %s", status.error)
                     self.state = ClientState.ERROR
+                    time.sleep(2)
                     continue
                 payload = status.data or {}
                 current_round = int(payload.get("current_round", 0) or 0)
-                if current_round > self.current_round:
-                    self.participate_in_round(current_round)
+                model_version = int(payload.get("model_version", 0) or 0)
+                running = payload.get("running") is True
+                if self.current_round == 0 and not running:
+                    self.current_round = current_round
+                    self.current_model_version = model_version
+                elif running and current_round > self.current_round:
+                    try:
+                        self.participate_in_round(current_round)
+                    except Exception:
+                        self.logger.exception("Federated round %s failed", current_round)
+                        self.state = ClientState.ERROR
+                elif (
+                    not running
+                    and self.participated_round == current_round
+                    and model_version > self.current_model_version
+                ):
+                    try:
+                        self.evaluate_global_model(current_round, model_version)
+                        self.logger.info("Evaluated and stored global model v%s locally", model_version)
+                    except Exception:
+                        self.logger.exception("Global model evaluation failed")
+                        self.state = ClientState.ERROR
                 else:
                     self.state = ClientState.WAITING_FOR_ROUND
+                time.sleep(2)
         finally:
             self.stop_heartbeat()

@@ -15,7 +15,7 @@ export const hospitalConfig = {
   targetColumn: "Outcome",
   expectedInputFeatureCount: 8,
   expectedTargetClasses: [0, 1],
-  centralApiBaseUrl: "https://10.250.3.162:8443",
+  centralApiBaseUrl: "http://localhost:8443",
   localAgentApiBaseUrl: "",
   requestTimeoutMs: 8000,
   staleDataMs: 30000,

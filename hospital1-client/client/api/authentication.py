@@ -71,7 +71,7 @@ def heartbeat(client_id: str = CLIENT_ID, round_id: int = 0, status: str = "conn
     session = requests.Session()
     session.verify = CA_CERT
     session.cert = (CLIENT_CERT, CLIENT_KEY)
-    payload = build_auth_payload(client_id=client_id, round_id=round_id, status=status)
+    payload = build_auth_payload(client_id=client_id, status=status)
     endpoint = urljoin(SERVER_URL.rstrip("/") + "/", "auth/heartbeat")
     try:
         response = session.post(endpoint, json=payload, timeout=10)

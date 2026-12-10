@@ -340,10 +340,8 @@ The following remain on this laptop:
 - raw training batches
 - local database contents
 
-The server only receives protected model-update payloads, round metadata, and heartbeat/authentication messages.
+Federated training sends protected model updates, round metadata, heartbeat/authentication messages, and aggregate evaluation metrics to the coordinator. If a user submits the separate diabetes demo form, its explicitly entered feature values are sent for transient inference and are not stored; use synthetic values only.
 
 ## Integration Notes for Laptop 1
 
-The current server contract exposes model metadata, not raw model weights. This client is ready for that contract and uses the shared `DiabetesMLP` architecture and the fixed update schema.
-
-If Laptop 1 later adds a true model-weight download endpoint, hook it into [app/networking.py](app/networking.py) and [app/client.py](app/client.py) where the model metadata is currently fetched.
+Each round, this client retrieves the current global model vector from `GET /training/model` over mTLS, loads those weights before local training, and submits its protected update. After aggregation, it retrieves the new global vector, evaluates it on its local held-out split, and reports aggregate metrics to the coordinator. Raw training records remain on the hospital client.

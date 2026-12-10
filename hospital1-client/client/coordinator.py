@@ -3,11 +3,12 @@ from __future__ import annotations
 import copy
 import json
 import os
-import time
 from pathlib import Path
+import time
 
 import numpy as np
 import torch
+from torch.utils.data import DataLoader
 
 from client.api.authentication import authenticate_client
 from client.api.server_client import ServerClient
@@ -19,6 +20,7 @@ from client.privacy.gradient_clipping import clip_update
 from client.security.hashing import sha256_hex
 from client.security.secure_aggregation import compute_update_hash, mask_update
 from client.training.dataset import prepare_local_dataset
+from client.training.evaluation import evaluate_model
 from client.training.local_trainer import model_delta, train_local_model
 from client.training.model import create_model
 from client.utils.logging_config import logger
@@ -132,11 +134,19 @@ def run_hospital1_round(round_id: int = 1):
 
     dataset = prepare_local_dataset(DATA_PATH)
     train_ds = dataset["train"]
-    local_model, train_update = train_local_model(model, train_ds, epochs=LOCAL_EPOCHS, learning_rate=LEARNING_RATE, batch_size=32)
+    local_model, train_update = train_local_model(
+        model,
+        train_ds,
+        epochs=LOCAL_EPOCHS,
+        learning_rate=LEARNING_RATE,
+        batch_size=32,
+        evaluation_dataset=dataset["val"],
+    )
 
     logger.info("Local Samples: %s", train_update["num_samples"])
     logger.info("Training loss: %.4f", train_update["training_metrics"]["training_loss"])
-    logger.info("Validation accuracy: %.4f", train_update["training_metrics"]["accuracy"])
+    accuracy_label = "Validation accuracy" if dataset["val"] is not None else "Training-set accuracy"
+    logger.info("%s: %.4f", accuracy_label, train_update["training_metrics"]["accuracy"])
 
     delta = model_delta(model, local_model)
     delta_flat = np.concatenate([
@@ -203,21 +213,151 @@ def run_hospital1_round(round_id: int = 1):
         model_version,
     )
     logger.info("Update accepted ✓")
-    return {"ok": True, "payload": payload, "round_id": round_id, "local_model": local_model}
+    return {
+        "ok": True,
+        "payload": payload,
+        "round_id": round_id,
+        "model_version": model_version,
+        "local_model": local_model,
+    }
+
+
+def evaluate_hospital1_global_model(
+    client: ServerClient,
+    round_id: int,
+    model_version: int,
+):
+    """Evaluate the downloaded global model on Hospital 01's local test split."""
+    model_response = client.fetch_model(round_id)
+    if not model_response["ok"]:
+        return {"ok": False, "error": model_response.get("error", "Model download failed")}
+    metadata = model_response["data"]
+    if int(metadata["model_version"]) != model_version:
+        return {"ok": False, "error": "Coordinator model version changed before evaluation"}
+
+    model = create_model()
+    vector = np.asarray(metadata["model_vector"], dtype=np.float32).reshape(-1)
+    state = model.state_dict()
+    expected_size = sum(tensor.numel() for tensor in state.values())
+    if vector.size != expected_size:
+        return {"ok": False, "error": f"Global vector size mismatch: expected {expected_size}, received {vector.size}"}
+
+    restored_state = {}
+    offset = 0
+    for key in sorted(state):
+        tensor = state[key]
+        count = tensor.numel()
+        values = vector[offset:offset + count]
+        restored_state[key] = torch.from_numpy(
+            values.reshape(tuple(tensor.shape)).copy()
+        ).to(dtype=tensor.dtype)
+        offset += count
+    if offset != vector.size:
+        return {"ok": False, "error": "Global vector has unused parameters"}
+    model.load_state_dict(restored_state)
+
+    dataset = prepare_local_dataset(DATA_PATH)
+    test_loader = DataLoader(dataset["test"], batch_size=32, shuffle=False)
+    metrics = evaluate_model(model, test_loader)
+    test_samples = len(dataset["test"])
+    report = client.submit_evaluation(
+        {
+            "client_id": CLIENT_ID,
+            "round_id": round_id,
+            "model_version": model_version,
+            "test_samples": test_samples,
+            "accuracy": metrics["accuracy"],
+            "loss": metrics["loss"],
+        }
+    )
+    if not report["ok"]:
+        return {
+            "ok": False,
+            "error": report.get("error", "Evaluation submission failed"),
+        }
+    logger.info(
+        "Global model v%s test accuracy %.4f over %s local test rows",
+        model_version,
+        metrics["accuracy"],
+        test_samples,
+    )
+    return {"ok": True, "metrics": metrics, "test_samples": test_samples}
 
 
 def run_client_loop():
-    """Run rounds 1–3 sequentially, stopping after the first failure.
+    """Stay connected, join coordinator-started rounds, and evaluate new global models."""
+    client = ServerClient()
+    registration = authenticate_client()
+    if not registration["ok"]:
+        logger.error("Hospital 01 registration failed: %s", registration.get("error"))
+        return
 
-    Each round delegates to ``run_hospital1_round``; successful rounds are
-    separated by a one-second pause, and failures are logged before returning.
-    """
-    for round_id in [1, 2, 3]:
-        result = run_hospital1_round(round_id)
-        if not result["ok"]:
-            logger.error("Round %s failed: %s", round_id, result.get("error"))
-            break
-        time.sleep(1)
+    current_round = 0
+    current_model_version = 0
+    participated_round = None
+    last_heartbeat = 0.0
+    while True:
+        status = client.status()
+        if not status["ok"]:
+            logger.error("Coordinator status failed: %s", status.get("error"))
+            time.sleep(2)
+            continue
+
+        payload = status["data"]
+        server_round = int(payload.get("current_round", 0) or 0)
+        model_version = int(payload.get("model_version", 0) or 0)
+        running = payload.get("running") is True
+        if current_round == 0 and not running:
+            current_round = server_round
+            current_model_version = model_version
+
+        if time.monotonic() - last_heartbeat >= 10:
+            heartbeat_result = client.heartbeat(
+                current_round,
+                "TRAINING" if running else "WAITING_FOR_ROUND",
+            )
+            if not heartbeat_result["ok"]:
+                logger.warning(
+                    "Coordinator heartbeat failed: %s",
+                    heartbeat_result.get("error"),
+                )
+            last_heartbeat = time.monotonic()
+
+        if running and server_round > current_round:
+            result = run_hospital1_round(server_round)
+            if result["ok"]:
+                current_round = server_round
+                current_model_version = int(result["model_version"])
+                participated_round = server_round
+            else:
+                logger.error("Round %s failed: %s", server_round, result.get("error"))
+        elif (
+            not running
+            and participated_round == server_round
+            and model_version > current_model_version
+        ):
+            result = evaluate_hospital1_global_model(
+                client,
+                server_round,
+                model_version,
+            )
+            if result["ok"]:
+                current_model_version = model_version
+            else:
+                logger.error(
+                    "Global model evaluation failed for round %s: %s",
+                    server_round,
+                    result.get("error"),
+                )
+        elif not running and server_round > current_round:
+            current_round = server_round
+            current_model_version = model_version
+
+        time.sleep(2)
 
 
-__all__ = ["run_hospital1_round", "run_client_loop"]
+__all__ = [
+    "run_hospital1_round",
+    "evaluate_hospital1_global_model",
+    "run_client_loop",
+]

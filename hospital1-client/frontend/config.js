@@ -4,7 +4,7 @@ window.HOSPITAL_CONFIG = {
   hospitalId: 'hospital_01',
   institutionLabel: 'Clinical Research Unit',
   hospitalName: 'Hospital 01',
-  defaultApiBaseUrl: 'https://10.250.3.162:8443',
+  defaultApiBaseUrl: 'http://localhost:8443',
   timeoutMs: 8000,
   staleAfterMs: 60000,
   ui: {

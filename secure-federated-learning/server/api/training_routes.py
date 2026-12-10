@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import torch
 from fastapi import APIRouter, Depends, HTTPException
 
 from server.dependencies import get_coordinator
 from server.schemas.models import ModelRequest
 from server.schemas.training import (
+    DiabetesPredictionRequest,
+    ModelEvaluation,
     ModelUpdate,
     TrainingCompleteRequest,
     TrainingJoinRequest,
@@ -13,6 +16,7 @@ from server.security.request_identity import (
     get_authenticated_admin,
     get_authenticated_hospital,
     require_matching_hospital,
+    require_local_demo_admin,
 )
 
 router = APIRouter(prefix="/training")
@@ -22,6 +26,60 @@ router = APIRouter(prefix="/training")
 async def training_status() -> dict:
     """Return coordinator round, model, connection, and running-state fields."""
     return get_coordinator().get_training_status()
+
+
+@router.post("/predict")
+async def predict_diabetes(
+    payload: DiabetesPredictionRequest,
+    _: None = Depends(require_local_demo_admin),
+) -> dict:
+    """Score one feature-only demo input; values are not persisted by the coordinator."""
+    coordinator = get_coordinator()
+    completed_rounds = [
+        round_id
+        for round_id, round_state in coordinator.round_manager.rounds.items()
+        if round_state.status == "COMPLETED"
+    ]
+    if not completed_rounds and coordinator.model_version <= 1:
+        raise HTTPException(
+            status_code=409,
+            detail="No aggregated global model is available yet. Complete a federated round first.",
+        )
+
+    feature_scales = torch.tensor(
+        [20, 250, 150, 120, 1000, 80, 3, 120],
+        dtype=torch.float32,
+    )
+    features = torch.tensor(
+        [[
+            payload.pregnancies,
+            payload.glucose,
+            payload.blood_pressure,
+            payload.skin_thickness,
+            payload.insulin,
+            payload.bmi,
+            payload.diabetes_pedigree_function,
+            payload.age,
+        ]],
+        dtype=torch.float32,
+    ) / feature_scales
+    model = coordinator.model
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.inference_mode():
+            probability = float(torch.sigmoid(model(features)).item())
+    finally:
+        model.train(was_training)
+
+    return {
+        "prediction": int(probability >= 0.5),
+        "label": "Positive" if probability >= 0.5 else "Negative",
+        "probability": probability,
+        "model_version": coordinator.model_version,
+        "round_id": max(completed_rounds, default=coordinator.state.current_round),
+        "stored": False,
+    }
 
 
 @router.post("/join")
@@ -38,10 +96,13 @@ async def join_training(
     require_matching_hospital(authenticated_client_id, payload.client_id)
 
     coordinator = get_coordinator()
-    return coordinator.join_training_round(
-        authenticated_client_id,
-        payload.round_id,
-    )
+    try:
+        return coordinator.join_training_round(
+            authenticated_client_id,
+            payload.round_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/model")
@@ -81,6 +142,19 @@ async def submit_update(
     return coordinator.submit_update(payload.model_dump())
 
 
+@router.post("/evaluation")
+async def submit_evaluation(
+    payload: ModelEvaluation,
+    authenticated_client_id: str = Depends(get_authenticated_hospital),
+) -> dict:
+    """Record aggregate test metrics computed locally on the received global model."""
+    require_matching_hospital(authenticated_client_id, payload.client_id)
+    result = get_coordinator().record_evaluation(payload.model_dump())
+    if not result["accepted"]:
+        raise HTTPException(status_code=409, detail=result["reason"])
+    return result
+
+
 @router.post("/complete")
 async def complete_training(
     payload: TrainingCompleteRequest,
@@ -111,6 +185,28 @@ async def start_round(
     coordinator advances round state and its response is returned to the admin.
     """
     return get_coordinator().start_round()
+
+
+@router.post("/local/start-round")
+async def start_local_demo_round(
+    _: None = Depends(require_local_demo_admin),
+) -> dict:
+    """Start an all-hospital round from the loopback-only demo dashboard."""
+    try:
+        return get_coordinator().start_round(require_all_clients=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/local/save-checkpoint")
+async def save_local_global_model_checkpoint(
+    _: None = Depends(require_local_demo_admin),
+) -> dict:
+    """Save the stable global-model checkpoint from the loopback dashboard."""
+    try:
+        return get_coordinator().save_global_model_checkpoint()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/admin/stop-round")

@@ -1,8 +1,7 @@
 const HospitalPortal = (() => {
   const config = window.HOSPITAL_CONFIG;
 
-  // Mutable presentation state combines API responses, browser-local patient
-  // records, and demo-only workflow progress; renderers below project it to DOM.
+  // Mutable presentation state combines coordinator responses and browser-local patient records.
   const state = {
     health: null,
     trainingStatus: null,
@@ -10,17 +9,17 @@ const HospitalPortal = (() => {
     clientMonitor: null,
     roundStatus: null,
     metrics: null,
+    updateReviews: null,
     privacy: null,
     anomalies: null,
     patientRecords: [],
     addedPatients: [],
     datasetLoaded: false,
-    trainingRunning: false,
-    trainingComplete: false,
-    trainingRecordsUsed: 0,
-    transferRunning: false,
-    transferComplete: false,
+    datasetStatus: 'Checking local dataset',
+    datasetReport: null,
     activityEvents: [],
+    startRoundPending: false,
+    startRoundMessage: 'Start one shared round; all connected hospital workers train on their local partitions.',
     loading: {
       health: false,
       trainingStatus: false,
@@ -70,6 +69,17 @@ const HospitalPortal = (() => {
       : '';
   }
 
+  function getCoordinatorModelState() {
+    const model = state.model?.data || {};
+    const training = state.trainingStatus?.data || {};
+    const health = state.health?.data || {};
+    return {
+      ...model,
+      model_version: model.model_version ?? training.model_version ?? health.model_version,
+      round_id: model.round_id ?? training.current_round ?? health.round,
+    };
+  }
+
   /**
    * Render dashboard cards, site/model summary, and recent portal activity.
    * Reads API results and local state; delegates activity items to UI helpers.
@@ -77,8 +87,9 @@ const HospitalPortal = (() => {
    */
   function renderOverview() {
     const health = state.health?.data || {};
-    const model = state.model?.data || {};
+    const model = getCoordinatorModelState();
     const training = state.trainingStatus?.data || {};
+    const dataset = state.datasetReport;
     const recentActivity = buildRecentActivity();
 
     const summaryCards = [
@@ -89,18 +100,22 @@ const HospitalPortal = (() => {
       },
       {
         label: 'Federation',
-        value: training.status || 'Pending',
-        detail: training.current_round ? `Round ${training.current_round}` : 'No active round reported',
+        value: training.running ? 'Training' : training.status ? 'Idle' : 'Pending',
+        detail: model.round_id !== undefined
+          ? `Current round ${model.round_id}${training.running ? ' is active' : ' · no active training'}`
+          : 'Current round unavailable',
       },
       {
         label: 'Model',
-        value: model.model_version ? `v${model.model_version}` : 'Not available',
-        detail: model.round_id ? `Round ${model.round_id}` : 'Metadata pending',
+        value: model.model_version !== undefined ? `v${model.model_version}` : 'Not available',
+        detail: model.round_id !== undefined ? `Round ${model.round_id} · coordinator status` : 'Coordinator status unavailable',
       },
       {
-        label: 'Dataset',
-        value: state.datasetStatus || 'Pending',
-        detail: state.datasetStatus === 'Validated' ? 'Local validation completed' : 'Validation service not connected',
+        label: 'Browser CSV preview',
+        value: dataset?.status || state.datasetStatus,
+        detail: dataset?.sample_count !== undefined
+          ? `${dataset.sample_count} local preview rows passed schema and range checks`
+          : dataset?.warnings || 'Checking the hospital-local CSV',
       }
     ];
 
@@ -120,10 +135,10 @@ const HospitalPortal = (() => {
       ${UI.infoRow('Hospital', config.hospitalName, false)}
       ${UI.infoRow('Institution', config.institutionLabel, false)}
       ${UI.infoRow('Central server', health.status === 'healthy' ? 'Connected' : 'Unavailable', false)}
-      ${UI.infoRow('Federation status', training.status || 'Not reported', false)}
-      ${UI.infoRow('Current model version', model.model_version ? `v${model.model_version}` : 'Not available', false)}
-      ${UI.infoRow('Current round', model.round_id ? `Round ${model.round_id}` : 'Not available', false)}
-      ${UI.infoRow('Dataset readiness', state.datasetStatus || 'Pending', false)}
+      ${UI.infoRow('Federation status', training.running ? 'Training' : training.status ? 'Idle' : 'Not reported', false)}
+      ${UI.infoRow('Current model version', model.model_version !== undefined ? `v${model.model_version}` : 'Not available', false)}
+      ${UI.infoRow('Current round', model.round_id !== undefined ? `Round ${model.round_id}` : 'Not available', false)}
+      ${UI.infoRow('Browser CSV preview', dataset?.sample_count !== undefined ? `Ready · ${dataset.sample_count} rows` : state.datasetStatus, false)}
       ${UI.infoRow('Most recent operation', state.lastOperation || 'No operation recorded', false)}
     `;
 
@@ -140,152 +155,144 @@ const HospitalPortal = (() => {
    * @returns {void} Writes model version, round, architecture, and digest notes.
    */
   function renderGlobalModel() {
-    const model = state.model?.data || {};
+    const model = getCoordinatorModelState();
     const modelSection = document.getElementById('model-info');
-    const artifactState = model.update_hash ? 'Metadata available' : 'Metadata unavailable';
-    const integrityState = model.update_hash ? 'Not verified; digest present only in metadata' : 'Integrity not available';
+    const artifactState = model.model_digest ? 'Coordinator metadata available' : 'Digest not reported';
+    const integrityState = model.model_digest ? 'Not independently verified' : 'No digest reported';
 
     modelSection.innerHTML = `
-      ${UI.infoRow('Model version', model.model_version ? `v${model.model_version}` : 'Unavailable')}
-      ${UI.infoRow('Associated round', model.round_id ? `Round ${model.round_id}` : 'Unavailable')}
+      ${UI.infoRow('Model version', model.model_version !== undefined ? `v${model.model_version}` : 'Unavailable')}
+      ${UI.infoRow('Associated round', model.round_id !== undefined ? `Round ${model.round_id}` : 'Unavailable')}
       ${UI.infoRow('Architecture', HospitalApi.safeText(model.architecture || 'Pending'))}
-      ${UI.infoRow('Artifact availability', artifactState)}
+      ${UI.infoRow('Model delivery', 'Authenticated mTLS hospital-client route')}
       ${UI.infoRow('Integrity verification', integrityState)}
+      ${UI.infoRow('Coordinator-reported model digest', model.model_digest || 'Not reported')}
     `;
   }
 
   /**
-   * Render validation details or the explicit not-connected placeholder.
+   * Render the locally calculated preview dataset checks.
    * @returns {void} Writes dataset status from state populated by fetchAll.
    */
   function renderDatasetSection() {
     const datasetTarget = document.getElementById('dataset-info');
     const dataset = state.datasetReport || {};
-    const hasValidation = dataset && typeof dataset === 'object' && Object.keys(dataset).length > 0;
+    const hasValidation = Object.keys(dataset).length > 0;
 
     if (!hasValidation) {
       datasetTarget.innerHTML = `
-        ${UI.infoRow('Local dataset validation status', 'Dataset validation service not yet connected.')}
-        ${UI.infoRow('Feature-schema validation', 'Not available')}
-        ${UI.infoRow('Sample count', 'Unavailable')}
-        ${UI.infoRow('Missing-value summary', 'Not implemented')}
-        ${UI.infoRow('Validation warnings', 'None reported')}
+        ${UI.infoRow('Browser CSV preview validation', state.datasetStatus)}
+        ${UI.infoRow('Feature-schema validation', 'Checking local CSV')}
+        ${UI.infoRow('Preview sample count', 'Checking local CSV')}
+        ${UI.infoRow('Missing-value summary', 'Checking local CSV')}
+        ${UI.infoRow('Validation warnings', 'Checking local CSV')}
       `;
       return;
     }
 
     datasetTarget.innerHTML = `
-      ${UI.infoRow('Local dataset validation status', HospitalApi.safeText(dataset.status || 'Unknown'))}
+      ${UI.infoRow('Browser CSV preview validation', HospitalApi.safeText(dataset.status || 'Unknown'))}
       ${UI.infoRow('Feature-schema validation', HospitalApi.safeText(dataset.feature_schema_valid || 'Not available'))}
-      ${UI.infoRow('Sample count', HospitalApi.safeText(dataset.sample_count || 'Unavailable'))}
-      ${UI.infoRow('Missing-value summary', HospitalApi.safeText(dataset.missing_values || 'Not implemented'))}
-      ${UI.infoRow('Validation warnings', HospitalApi.safeText(dataset.warnings || 'None'))}
+      ${UI.infoRow('Preview sample count', HospitalApi.safeText(dataset.sample_count ?? 'Unavailable'))}
+      ${UI.infoRow('Missing-value summary', HospitalApi.safeText(dataset.missing_values || 'Not checked'))}
+      ${UI.infoRow('Local validation notes', HospitalApi.safeText(dataset.warnings || 'None'))}
     `;
   }
 
-  /**
-   * Render the backend-integration notice and browser-only workflow panel.
-   * @returns {void} Updates training details and calls renderLocalWorkflow.
-   */
+  /** Render coordinator-reported round progress, local evaluation, and latest update receipt. */
   function renderTrainingSection() {
     const target = document.getElementById('training-info');
+    const training = state.trainingStatus?.data || {};
+    const progress = training.training_progress || {};
+    const evaluation = state.metrics?.data?.per_hospital?.hospital_01;
+    const latestUpdate = state.updateReviews?.data?.updates?.[0];
+    const progressText = Number.isFinite(progress.submitted_updates)
+      ? `${progress.submitted_updates}/${progress.required_updates} updates accepted (${progress.percent || 0}%)`
+      : 'Waiting for coordinator progress';
     target.innerHTML = `
-      ${UI.infoRow('Training job ID', 'Pending backend integration', 'muted')}
-      ${UI.infoRow('Current operation status', 'OpenFL training integration pending', 'muted')}
-      ${UI.infoRow('Genuine training progress', 'Unavailable', 'muted')}
-      ${UI.infoRow('Local loss and evaluation metrics', 'Unavailable', 'muted')}
-      ${UI.infoRow('Failure messages', 'None reported', 'muted')}
-      ${UI.infoRow('Operation timestamps', 'Unavailable', 'muted')}
+      ${UI.infoRow('Training job ID', training.training_job_id || 'No active job')}
+      ${UI.infoRow('Current operation status', training.running ? `Training · round ${training.current_round}` : training.round_status === 'COMPLETED' ? `Round ${training.current_round} completed` : 'Idle · ready for coordinator start')}
+      ${UI.infoRow('Genuine training progress', progressText)}
+      ${UI.infoRow('Last accepted training samples', latestUpdate?.num_samples ?? 'No update receipt yet')}
+      ${UI.infoRow('Global-model test metrics', evaluation ? `Accuracy ${(evaluation.accuracy * 100).toFixed(1)}% · loss ${evaluation.loss.toFixed(4)} · ${evaluation.test_samples} local test rows` : 'Waiting for the first completed round evaluation')}
+      ${UI.infoRow('Failure messages', latestUpdate?.status === 'REJECTED' ? latestUpdate.reason : 'No rejected update reported')}
+      ${UI.infoRow('Last operation timestamp', evaluation?.evaluated_at || latestUpdate?.received_at || 'No operation recorded')}
     `;
 
     const note = document.getElementById('training-note');
+    const startButton = document.getElementById('start-local-training-btn');
+    const actionStatus = document.getElementById('training-action-status');
+    if (startButton) startButton.disabled = state.startRoundPending || Boolean(training.running) || !state.trainingStatus?.ok;
+    if (actionStatus) actionStatus.textContent = training.running
+      ? `Shared round ${training.current_round} is running. Connected hospital clients are training locally and submitting updates.`
+      : state.startRoundMessage;
     note.innerHTML = `
       <div class="note-panel">
-        <strong>Training workspace status</strong>
-        <p>The local OpenFL training pipeline is not connected to this hospital frontend. The workflow below is a frontend demonstration only; it does not train a model or contact the central server.</p>
+        <strong>Coordinator-connected client status</strong>
+        <p>Click the training button to start one shared round. All connected hospital client processes train on their local train splits and submit model updates; test rows remain local.</p>
       </div>
     `;
-    renderLocalWorkflow();
   }
 
-  /**
-   * Render demo-only local training/transfer controls and progress.
-   * State determines availability; button handlers launch the local demo flows.
-   * @returns {void} Replaces workflow markup and binds its action buttons.
-   */
-  function renderLocalWorkflow() {
-    const target = document.getElementById('local-workflow');
-    const canStartTraining = state.datasetLoaded && state.patientRecords.length > 0 && !state.trainingRunning;
-    const canTransfer = state.trainingComplete && !state.transferRunning;
-    const trainingProgress = state.trainingProgress || { value: 0, message: '' };
-    const transferProgress = state.transferProgress || { value: 0, message: '' };
+  async function startLocalTrainingRound() {
+    const training = state.trainingStatus?.data || {};
+    if (state.startRoundPending || training.running) return;
 
-    target.innerHTML = `
-      <div class="workflow-banner">
-        <span class="status-badge warning">Frontend demo</span>
-        <p>Progress and outcomes are part of a frontend demonstration. No model is trained, no model parameters are created, and no server connection is opened.</p>
-      </div>
-      <div class="workflow-actions">
-        <button class="primary-btn" id="start-local-training-btn" type="button" ${canStartTraining ? '' : 'disabled'}>Start Local Training</button>
-        <button class="secondary-btn" id="send-model-update-btn" type="button" ${canTransfer ? '' : 'disabled'}>Send Model Update to Central Server</button>
-      </div>
-      ${state.trainingRunning ? `
-        <div class="workflow-progress" aria-live="polite">
-          <div class="progress-label"><strong>${HospitalApi.safeText(trainingProgress.message)}</strong><span>${trainingProgress.value}%</span></div>
-          <div class="progress-track" role="progressbar" aria-label="Frontend training demonstration progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${trainingProgress.value}">
-            <div class="progress-fill" style="width: ${trainingProgress.value}%"></div>
-          </div>
-        </div>
-      ` : ''}
-      ${state.trainingComplete ? `
-        <div class="workflow-result">
-          <div class="result-heading"><strong>LOCAL TRAINING SUCCESSFUL</strong><span class="status-badge warning">Frontend demonstration</span></div>
-          <div class="result-grid">
-            ${resultItem('Hospital ID', 'Hospital 01')}
-            ${resultItem('Number of records used', state.trainingRecordsUsed)}
-            ${resultItem('Local training epochs', 3)}
-            ${resultItem('Model status', 'Not trained')}
-            ${resultItem('Training status', 'Demonstration complete')}
-          </div>
-        </div>
-      ` : ''}
-      ${state.transferRunning ? `
-        <div class="workflow-progress" aria-live="polite">
-          <div class="progress-label"><strong>${HospitalApi.safeText(transferProgress.message)}</strong><span>${transferProgress.value}%</span></div>
-          <div class="progress-track" role="progressbar" aria-label="Frontend model update transfer demonstration progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${transferProgress.value}">
-            <div class="progress-fill" style="width: ${transferProgress.value}%"></div>
-          </div>
-        </div>
-      ` : ''}
-      ${state.transferComplete ? `
-        <div class="workflow-result">
-          <div class="result-heading"><strong>MODEL UPDATE TRANSFER DEMONSTRATION COMPLETE</strong><span class="status-badge warning">Frontend demonstration</span></div>
-          <div class="note-panel transfer-result-note">
-            <p>No model update was transmitted. The central server was not contacted, so delivery and acknowledgement are unconfirmed.</p>
-          </div>
-          <div class="result-grid">
-            ${resultItem('Source', 'Hospital 01')}
-            ${resultItem('Destination', 'Central Aggregation Server')}
-            ${resultItem('Transfer status', 'Demonstration complete')}
-            ${resultItem('Model update', 'Not received')}
-            ${resultItem('Security', 'No secure connection opened')}
-          </div>
-        </div>
-      ` : ''}
-    `;
+    state.startRoundPending = true;
+    state.startRoundMessage = 'Starting a shared federated round...';
+    renderTrainingSection();
+    try {
+      const start = await HospitalApi.request('/training/local/start-round', { method: 'POST' });
+      if (!start.ok) throw new Error(start.error || 'The coordinator rejected the round request.');
+      const roundId = Number(start.data?.round_id);
+      if (!Number.isInteger(roundId) || roundId < 1) throw new Error('Coordinator returned an invalid round identifier.');
+      state.startRoundMessage = `Round ${roundId} started. All connected hospital clients train locally and send updates.`;
+      renderTrainingSection();
 
-    target.querySelector('#start-local-training-btn')?.addEventListener('click', startLocalTraining);
-    target.querySelector('#send-model-update-btn')?.addEventListener('click', sendModelUpdate);
+      const deadline = Date.now() + 150000;
+      while (Date.now() < deadline) {
+        await fetchAll();
+        const status = state.trainingStatus?.data || {};
+        if (status.current_round === roundId && status.round_status === 'COMPLETED') {
+          state.startRoundMessage = `Round ${roundId} completed; the global model was aggregated and distributed to the hospital clients.`;
+          await fetchAll();
+          return;
+        }
+        if (status.current_round === roundId && status.round_status === 'FAILED') {
+          throw new Error(`Round ${roundId} failed. Check coordinator activity for details.`);
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+      }
+      state.startRoundMessage = `Round ${roundId} is still in progress. Refresh the page to check coordinator status.`;
+    } catch (error) {
+      state.startRoundMessage = `Training could not start or complete: ${error.message}`;
+    } finally {
+      state.startRoundPending = false;
+      renderTrainingSection();
+    }
   }
 
-  /**
-   * Build one label/value item for the demo result grid.
-   * @param {string} label Item label from the renderer.
-   * @param {*} value State or fixed demonstration value.
-   * @returns {string} Result-item markup with display text normalized by API.
-   */
-  function resultItem(label, value) {
-    return `<div class="result-item"><span>${HospitalApi.safeText(label)}</span><strong>${HospitalApi.safeText(value)}</strong></div>`;
+  async function predictDiabetes(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (!form.reportValidity()) return;
+
+    const button = document.getElementById('predict-diabetes-btn');
+    const result = document.getElementById('prediction-result');
+    button.disabled = true;
+    result.textContent = 'Scoring this synthetic example with the current global model...';
+    const fields = new FormData(form);
+    const features = Object.fromEntries([...fields].map(([key, value]) => [key, Number(value)]));
+    try {
+      const response = await HospitalApi.predictDiabetes(features);
+      if (!response.ok) throw new Error(response.error || `Prediction failed (HTTP ${response.status}).`);
+      const prediction = response.data;
+      result.textContent = `${prediction.label} · probability ${(prediction.probability * 100).toFixed(1)}% · model v${prediction.model_version}, round ${prediction.round_id}. Demo prediction only; not a medical diagnosis.`;
+    } catch (error) {
+      result.textContent = `Prediction unavailable: ${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
   }
 
   /**
@@ -294,12 +301,14 @@ const HospitalPortal = (() => {
    */
   function renderEvaluationSection() {
     const target = document.getElementById('evaluation-info');
+    const evaluation = state.metrics?.data?.per_hospital?.hospital_01;
     target.innerHTML = `
-      ${UI.infoRow('Accuracy', 'Pending genuine evaluation output')}
-      ${UI.infoRow('Loss', 'Pending genuine evaluation output')}
-      ${UI.infoRow('Validation sample count', 'Unavailable')}
-      ${UI.infoRow('Evaluation round', 'Not available')}
-      ${UI.infoRow('Model version', state.model?.data?.model_version ? `v${state.model.data.model_version}` : 'Not available')}
+      ${UI.infoRow('Accuracy', evaluation ? `${(evaluation.accuracy * 100).toFixed(1)}%` : 'Waiting for global-model evaluation')}
+      ${UI.infoRow('Loss', evaluation ? evaluation.loss.toFixed(4) : 'Waiting for global-model evaluation')}
+      ${UI.infoRow('Local test sample count', evaluation?.test_samples ?? 'Not evaluated yet')}
+      ${UI.infoRow('Evaluation round', evaluation?.round_id ?? 'No completed evaluation')}
+      ${UI.infoRow('Model version', evaluation?.model_version !== undefined ? `v${evaluation.model_version}` : getCoordinatorModelState().model_version !== undefined ? `v${getCoordinatorModelState().model_version}` : 'Not reported')}
+      ${UI.infoRow('Evaluated at', evaluation?.evaluated_at || 'Not evaluated yet')}
     `;
   }
 
@@ -309,12 +318,17 @@ const HospitalPortal = (() => {
    */
   function renderUpdateReview() {
     const target = document.getElementById('update-review-info');
+    const latestUpdate = state.updateReviews?.data?.updates?.[0];
     target.innerHTML = `
-      ${UI.infoRow('Base-model version', 'Pending backend data')}
-      ${UI.infoRow('Training-job identifier', 'Not available')}
-      ${UI.infoRow('Update artifact status', 'Not yet transmitted')}
-      ${UI.infoRow('Update digest', 'Unavailable')}
-      ${UI.infoRow('Submission status', 'Read-only placeholder; submission not implemented')}
+      ${UI.infoRow('Base-model version', latestUpdate?.model_version !== undefined ? `v${latestUpdate.model_version}` : 'No update submitted yet')}
+      ${UI.infoRow('Training-job identifier', latestUpdate?.training_job_id || 'No update submitted yet')}
+      ${UI.infoRow('Update artifact status', latestUpdate?.artifact_status || 'No update submitted yet')}
+      ${UI.infoRow('Training samples', latestUpdate?.num_samples ?? 'No update submitted yet')}
+      ${UI.infoRow('Submitted update digest', latestUpdate?.update_hash || 'No update submitted yet')}
+      ${UI.infoRow('Digest verification', latestUpdate?.digest_status || 'Not independently verified')}
+      ${UI.infoRow('Submission status', latestUpdate?.status || 'No update submitted yet')}
+      ${UI.infoRow('Server decision', latestUpdate?.reason || 'No server decision recorded')}
+      ${UI.infoRow('Server receipt time', latestUpdate?.received_at || 'No submission recorded')}
     `;
   }
 
@@ -443,9 +457,13 @@ const HospitalPortal = (() => {
       }
 
       const records = lines.filter(Boolean).map((line, index) => {
-        const values = line.split(',').map(Number);
-        if (values.length !== patientFields.length) {
+        const rawValues = line.split(',').map((value) => value.trim());
+        if (rawValues.length !== patientFields.length || rawValues.some((value) => value === '')) {
           throw new Error(`Dataset row ${index + 2} has an unexpected number of fields.`);
+        }
+        const values = rawValues.map(Number);
+        if (values.some((value) => !Number.isFinite(value))) {
+          throw new Error(`Dataset row ${index + 2} contains a non-numeric value.`);
         }
         const patient = { patientId: `H01-${String(index + 1).padStart(4, '0')}` };
         patientFields.forEach((field, fieldIndex) => {
@@ -464,10 +482,26 @@ const HospitalPortal = (() => {
       state.patientRecords = records.concat(savedPatients);
       state.addedPatients = savedPatients;
       state.datasetLoaded = true;
+      state.datasetStatus = 'Ready';
+      state.datasetReport = {
+        status: 'Ready',
+        feature_schema_valid: 'Valid',
+        sample_count: records.length,
+        missing_values: '0 missing fields',
+        warnings: 'All local rows passed required-field, type, and range checks.',
+      };
       setPatientDatasetError('');
       renderPatientTable();
-      renderLocalWorkflow();
+      renderOverview();
+      renderDatasetSection();
     } catch (error) {
+      state.datasetLoaded = false;
+      state.datasetStatus = 'Not ready';
+      state.datasetReport = {
+        status: 'Not ready',
+        feature_schema_valid: 'Failed',
+        warnings: error.message,
+      };
       body.replaceChildren();
       const placeholder = document.createElement('tr');
       const cell = document.createElement('td');
@@ -478,6 +512,8 @@ const HospitalPortal = (() => {
       body.appendChild(placeholder);
       document.getElementById('patient-count').textContent = 'Unavailable';
       setPatientDatasetError(`Could not load the local Hospital 01 dataset: ${error.message}`);
+      renderOverview();
+      renderDatasetSection();
     }
   }
 
@@ -536,98 +572,13 @@ const HospitalPortal = (() => {
   }
 
   /**
-   * Wait for a browser timer; used to pace frontend demonstration steps.
-   * @param {number} milliseconds Delay requested by the calling demo.
-   * @returns {Promise<void>} Resolves after window.setTimeout.
-   */
-  function sleep(milliseconds) {
-    return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-  }
-
-  /**
-   * Play each supplied demonstration step and report its percentage.
-   * @param {string[]} steps Messages displayed by the workflow renderer.
-   * @param {number} interval Delay between messages in milliseconds.
-   * @param {(message: string, value: number) => void} updateProgress State/UI
-   *   callback provided by the active demo.
-   * @returns {Promise<void>} Resolves after the final step; does no model/network work.
-   */
-  async function runDemoSteps(steps, interval, updateProgress) {
-    for (let index = 0; index < steps.length; index += 1) {
-      updateProgress(steps[index], Math.round(((index + 1) / steps.length) * 100));
-      await sleep(interval);
-    }
-  }
-
-  /**
-   * Run the browser-only training animation when local records are ready.
-   * @returns {Promise<void>} Updates demo progress/completion and activity state;
-   *   it deliberately performs no training computation or server request.
-   */
-  async function startLocalTraining() {
-    if (!state.datasetLoaded || !state.patientRecords.length || state.trainingRunning) return;
-    state.trainingRunning = true;
-    state.trainingComplete = false;
-    state.trainingRecordsUsed = state.patientRecords.length;
-    state.transferRunning = false;
-    state.transferComplete = false;
-    state.trainingProgress = { value: 0, message: 'Initializing local training...' };
-    appendActivity('Local training started', 'Frontend demonstration started; no model computation is performed.', 'IN PROGRESS');
-    renderLocalWorkflow();
-
-    await runDemoSteps([
-      'Initializing local training...',
-      'Loading Hospital 01 dataset...',
-      'Training local Diabetes Prediction Model...',
-      'Updating local model parameters...',
-    ], 1000, (message, value) => {
-      state.trainingProgress = { message, value };
-      renderLocalWorkflow();
-    });
-
-    state.trainingRunning = false;
-    state.trainingComplete = true;
-    renderLocalWorkflow();
-    appendActivity('Local training completed', 'Training animation completed in demo mode; no model was trained.', 'DEMONSTRATION COMPLETE');
-  }
-
-  /**
-   * Run the browser-only model-transfer animation after demo training.
-   * @returns {Promise<void>} Updates transfer progress/completion and activity;
-   *   no update payload is made and no backend request is sent.
-   */
-  async function sendModelUpdate() {
-    if (!state.trainingComplete || state.transferRunning) return;
-    state.transferRunning = true;
-    state.transferComplete = false;
-    state.transferProgress = { value: 0, message: 'Establishing secure connection with central server...' };
-    appendActivity('Model update transfer initiated', 'Frontend-only transfer demonstration started; no server request was sent.', 'IN PROGRESS');
-    renderLocalWorkflow();
-
-    await runDemoSteps([
-      'Establishing secure connection with central server...',
-      'Preparing encrypted model parameters...',
-      'Transferring model update...',
-      'Waiting for server acknowledgement...',
-    ], 750, (message, value) => {
-      state.transferProgress = { message, value };
-      renderLocalWorkflow();
-    });
-
-    state.transferRunning = false;
-    state.transferComplete = true;
-    renderLocalWorkflow();
-    appendActivity('Transfer demonstration completed', 'No server acknowledgement was received because no request was sent.', 'INFO');
-  }
-
-  /**
    * Derive a brief last-operation label from the latest successful API state.
    * @returns {void} Stores the selected label in state.lastOperation for overview.
    */
   function updateLastOperation() {
     const operations = [
       state.health?.data && state.health.ok ? 'Server health check' : null,
-      state.model?.data ? 'Model metadata request' : null,
+      state.model?.data ? 'Coordinator model status' : null,
       state.trainingStatus?.data ? 'Training status request' : null,
     ].filter(Boolean);
 
@@ -645,29 +596,43 @@ const HospitalPortal = (() => {
     setLoading('model', true);
     setLoading('secondary', true);
 
-    const [health, trainingStatus, model, clientMonitor, roundStatus, metrics, privacy, anomalies] = await Promise.all([
+    const [health, trainingStatus, clientMonitor, roundStatus, metrics, privacy, anomalies, updateReviews, events] = await Promise.all([
       HospitalApi.getHealth(),
       HospitalApi.getTrainingStatus(),
-      HospitalApi.getModelMetadata(),
       HospitalApi.getMonitoringClients(),
       HospitalApi.getMonitoringRound(),
       HospitalApi.getMonitoringMetrics(),
       HospitalApi.getMonitoringPrivacy(),
       HospitalApi.getMonitoringAnomalies(),
+      HospitalApi.getMonitoringUpdates(),
+      HospitalApi.getMonitoringEvents(),
     ]);
 
     state.health = health;
     state.trainingStatus = trainingStatus;
-    state.model = model;
+    state.model = {
+      ok: Boolean(trainingStatus.ok || health.ok),
+      status: trainingStatus.status || health.status,
+      data: {
+        ...trainingStatus.data,
+        model_version: trainingStatus.data?.model_version ?? health.data?.model_version,
+        round_id: trainingStatus.data?.current_round ?? health.data?.round,
+      },
+    };
     state.clientMonitor = clientMonitor;
     state.roundStatus = roundStatus;
     state.metrics = metrics;
+    state.updateReviews = updateReviews;
     state.privacy = privacy;
     state.anomalies = anomalies;
+    state.activityEvents = (events.data?.events || []).map((event) => ({
+      title: event.event_type || 'Coordinator event',
+      description: [event.client_id, event.reason, event.update_hash].filter(Boolean).join(' · ') || 'Coordinator recorded an operation.',
+      status: event.event_type === 'update_accepted' ? 'SUCCESS' : 'INFO',
+      timestamp: event.timestamp,
+    }));
     state.lastUpdated = new Date().toISOString();
 
-    state.datasetStatus = 'Dataset validation service not yet connected.';
-    state.datasetReport = null;
     updateLastOperation();
     renderOverview();
     renderGlobalModel();
@@ -689,6 +654,8 @@ const HospitalPortal = (() => {
    */
   function bindActions() {
     document.getElementById('retry-btn')?.addEventListener('click', fetchAll);
+    document.getElementById('start-local-training-btn')?.addEventListener('click', startLocalTrainingRound);
+    document.getElementById('prediction-form')?.addEventListener('submit', predictDiabetes);
     document.getElementById('add-patient-btn')?.addEventListener('click', () => {
       document.getElementById('patient-form-error').hidden = true;
       document.getElementById('patient-dialog').showModal();

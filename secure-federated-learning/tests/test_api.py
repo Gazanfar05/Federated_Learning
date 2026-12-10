@@ -14,6 +14,7 @@ from server.checkpointing.checkpoint_manager import CheckpointManager
 from server.security.request_identity import (
     get_authenticated_admin,
     get_authenticated_hospital,
+    require_local_demo_admin,
 )
 
 
@@ -63,8 +64,235 @@ def client(tmp_path, monkeypatch):
 
 def test_health_endpoint(client):
     response = client.get("/health")
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     assert response.json()["status"] == "healthy"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:8080",
+        "http://localhost:3002",
+        "http://localhost:4173",
+        "http://127.0.0.1:8080",
+        "http://127.0.0.1:3002",
+        "http://127.0.0.1:4173",
+    ],
+)
+def test_local_hospital_portal_origins_can_read_api(client, origin):
+    response = client.get("/health", headers={"Origin": origin})
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_unlisted_origin_cannot_read_api(client):
+    response = client.get("/health", headers={"Origin": "http://example.invalid"})
+    assert response.status_code == 200
+    assert "access-control-allow-origin" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:8080",
+        "http://localhost:3002",
+        "http://localhost:4173",
+        "http://localhost:8443",
+        "http://127.0.0.1:8080",
+        "http://127.0.0.1:3002",
+        "http://127.0.0.1:4173",
+        "http://127.0.0.1:8443",
+    ],
+)
+def test_local_demo_controls_accept_configured_loopback_origins(monkeypatch, origin):
+    from starlette.requests import Request
+
+    monkeypatch.setattr(
+        "server.security.request_identity.settings",
+        replace(settings, local_demo_admin_enabled=True),
+    )
+    request = Request({
+        "type": "http",
+        "headers": [(b"origin", origin.encode())],
+        "client": ("127.0.0.1", 50000),
+    })
+
+    require_local_demo_admin(request)
+
+
+def test_local_demo_controls_reject_unconfigured_origin(monkeypatch):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    monkeypatch.setattr(
+        "server.security.request_identity.settings",
+        replace(settings, local_demo_admin_enabled=True),
+    )
+    request = Request({
+        "type": "http",
+        "headers": [(b"origin", b"http://example.invalid:4173")],
+        "client": ("127.0.0.1", 50000),
+    })
+
+    with pytest.raises(HTTPException) as error:
+        require_local_demo_admin(request)
+    assert error.value.status_code == 403
+
+
+def test_local_demo_controls_reject_non_loopback_peer(monkeypatch):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    monkeypatch.setattr(
+        "server.security.request_identity.settings",
+        replace(settings, local_demo_admin_enabled=True),
+    )
+    request = Request({
+        "type": "http",
+        "headers": [(b"origin", b"http://localhost:4173")],
+        "client": ("192.0.2.10", 50000),
+    })
+
+    with pytest.raises(HTTPException) as error:
+        require_local_demo_admin(request)
+    assert error.value.status_code == 403
+
+
+def test_diabetes_prediction_uses_global_model_and_does_not_store_input(client):
+    def allow_local_demo_admin(request: Request) -> None:
+        return None
+
+    app.dependency_overrides[require_local_demo_admin] = allow_local_demo_admin
+    coordinator = get_coordinator()
+    coordinator.state.current_round = 1
+    coordinator.round_manager.complete_round(1)
+    response = client.post("/training/predict", json={
+        "pregnancies": 2,
+        "glucose": 120,
+        "blood_pressure": 70,
+        "skin_thickness": 25,
+        "insulin": 80,
+        "bmi": 28.5,
+        "diabetes_pedigree_function": 0.4,
+        "age": 35,
+    })
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["prediction"] in {0, 1}
+    assert result["label"] == ("Positive" if result["prediction"] else "Negative")
+    assert 0 <= result["probability"] <= 1
+    assert result["model_version"] >= 1
+    assert result["stored"] is False
+
+    invalid = client.post("/training/predict", json={
+        "pregnancies": 2,
+        "glucose": 401,
+        "blood_pressure": 70,
+        "skin_thickness": 25,
+        "insulin": 80,
+        "bmi": 28.5,
+        "diabetes_pedigree_function": 0.4,
+        "age": 35,
+    })
+    assert invalid.status_code == 422
+
+
+def test_diabetes_prediction_requires_a_completed_federated_model(client):
+    def allow_local_demo_admin(request: Request) -> None:
+        return None
+
+    app.dependency_overrides[require_local_demo_admin] = allow_local_demo_admin
+    response = client.post("/training/predict", json={
+        "pregnancies": 2,
+        "glucose": 120,
+        "blood_pressure": 70,
+        "skin_thickness": 25,
+        "insulin": 80,
+        "bmi": 28.5,
+        "diabetes_pedigree_function": 0.4,
+        "age": 35,
+    })
+
+    assert response.status_code == 409
+    assert "Complete a federated round first" in response.json()["detail"]
+
+
+def test_local_dashboard_saves_current_global_model_checkpoint(client, tmp_path):
+    def allow_local_demo_admin(request: Request) -> None:
+        return None
+
+    app.dependency_overrides[require_local_demo_admin] = allow_local_demo_admin
+    coordinator = get_coordinator()
+    coordinator.state.current_round = 9
+    coordinator.model_version = 13
+    coordinator.checkpoint_manager.save_checkpoint(
+        9,
+        coordinator.model,
+        {
+            "model_version": 13,
+            "client_participation": ["hospital_01", "hospital_02", "hospital_03"],
+            "metrics": {"accuracy": 0.79},
+        },
+    )
+
+    response = client.post("/training/local/save-checkpoint")
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "saved"
+    assert result["round_id"] == 9
+    assert result["model_version"] == 13
+    assert result["model_digest"] == coordinator._model_digest()
+
+    checkpoint_dir = tmp_path / "checkpoints" / "round_009"
+    saved_model, metadata = coordinator.checkpoint_manager.load_checkpoint(9)
+    assert (checkpoint_dir / "global_model.pt").is_file()
+    assert metadata["checkpoint_type"] == "manual"
+    assert metadata["model_digest"] == result["model_digest"]
+    assert metadata["client_participation"] == [
+        "hospital_01",
+        "hospital_02",
+        "hospital_03",
+    ]
+    assert metadata["metrics"] == {"accuracy": 0.79}
+    for name, tensor in coordinator.model.state_dict().items():
+        assert np.array_equal(tensor.numpy(), saved_model.state_dict()[name].numpy())
+
+    status = client.get("/training/status").json()
+    assert status["checkpoint_saved"] is True
+    assert status["checkpoint_type"] == "manual"
+    assert status["round_status"] == "COMPLETED"
+    assert status["training_progress"]["submitted_updates"] == 3
+
+
+@pytest.mark.parametrize(
+    ("model_version", "round_id", "running", "detail"),
+    [
+        (1, 0, False, "No aggregated global model"),
+        (13, 9, True, "training round is active"),
+    ],
+)
+def test_local_dashboard_rejects_unavailable_checkpoint_state(
+    client,
+    model_version,
+    round_id,
+    running,
+    detail,
+):
+    def allow_local_demo_admin(request: Request) -> None:
+        return None
+
+    app.dependency_overrides[require_local_demo_admin] = allow_local_demo_admin
+    coordinator = get_coordinator()
+    coordinator.model_version = model_version
+    coordinator.state.current_round = round_id
+    coordinator.state.running = running
+
+    response = client.post("/training/local/save-checkpoint")
+
+    assert response.status_code == 409
+    assert detail in response.json()["detail"]
 
 
 def test_frontend_assets_served(client):
@@ -96,6 +324,30 @@ def test_auth_register_and_monitoring(client):
 
     privacy_response = client.get("/monitoring/privacy")
     assert privacy_response.status_code == 200
+
+
+def test_heartbeat_accepts_round_context(client):
+    registration = client.post(
+        "/auth/register",
+        json={
+            "client_id": "hospital_01",
+            "certificate_identity": "hospital_01",
+        },
+    )
+    assert registration.status_code == 200
+
+    response = client.post(
+        "/auth/heartbeat",
+        json={
+            "client_id": "hospital_01",
+            "certificate_identity": "hospital_01",
+            "round_id": 4,
+            "status": "TRAINING",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["round_id"] == 0
 
 
 def test_update_submission_and_round_completion(client):

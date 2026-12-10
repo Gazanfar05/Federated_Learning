@@ -32,6 +32,18 @@ async def metrics() -> dict:
     return coordinator.monitoring_metrics()
 
 
+@router.get("/events")
+async def events(client_id: str | None = None) -> dict:
+    """Return sourced round/update/evaluation events for the dashboard timelines."""
+    return {"events": get_coordinator().monitoring_events(client_id)}
+
+
+@router.get("/updates")
+async def updates(client_id: str | None = None) -> dict:
+    """Return sanitized accepted/rejected update metadata for review dashboards."""
+    return {"updates": get_coordinator().monitoring_updates(client_id)}
+
+
 @router.get("/privacy")
 async def privacy() -> dict:
     """Return the privacy accountant's latest round metrics."""

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,21 +37,53 @@ class CheckpointManager:
         # Save model parameters
         torch.save(model.state_dict(), round_dir / "global_model.pt")
 
+        metadata_path = round_dir / "metadata.json"
+        existing_metadata = (
+            json.loads(metadata_path.read_text(encoding="utf-8"))
+            if metadata_path.is_file()
+            else {}
+        )
+        supplied_metadata = metadata or {}
         payload = {
             "round_id": round_id,
-            "model_version": metadata.get("model_version", round_id) if metadata else round_id,
-            "client_participation": metadata.get("client_participation", []) if metadata else [],
-            "metrics": metadata.get("metrics", {}) if metadata else {},
-            "privacy_state": metadata.get("privacy_state", {}) if metadata else {},
-            "config": metadata.get("config", {}) if metadata else {},
+            "model_version": supplied_metadata.get(
+                "model_version",
+                existing_metadata.get("model_version", round_id),
+            ),
+            "client_participation": supplied_metadata.get(
+                "client_participation",
+                existing_metadata.get("client_participation", []),
+            ),
+            "metrics": supplied_metadata.get("metrics", existing_metadata.get("metrics", {})),
+            "privacy_state": supplied_metadata.get(
+                "privacy_state",
+                existing_metadata.get("privacy_state", {}),
+            ),
+            "config": supplied_metadata.get("config", existing_metadata.get("config", {})),
+            "checkpoint_type": supplied_metadata.get("checkpoint_type", "round"),
+            "saved_at": supplied_metadata.get(
+                "saved_at",
+                datetime.now(timezone.utc).isoformat(),
+            ),
         }
+        if "model_digest" in supplied_metadata:
+            payload["model_digest"] = supplied_metadata["model_digest"]
 
-        (round_dir / "metadata.json").write_text(
+        metadata_path.write_text(
             json.dumps(payload, indent=2),
             encoding="utf-8",
         )
 
         return round_dir
+
+    def get_checkpoint_metadata(self, round_id: int) -> dict[str, Any] | None:
+        """Return metadata only when both the round weights and metadata exist."""
+        round_dir = self.checkpoint_dir / f"round_{round_id:03d}"
+        model_path = round_dir / "global_model.pt"
+        metadata_path = round_dir / "metadata.json"
+        if not model_path.is_file() or not metadata_path.is_file():
+            return None
+        return json.loads(metadata_path.read_text(encoding="utf-8"))
 
     def load_checkpoint(
         self,

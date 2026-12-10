@@ -53,7 +53,7 @@
             </h1>
           </div>
           <p class="text-xs text-slate-400">
-            Privacy-Preserving Diabetes Prediction • Secure Aggregation • TLS 1.3 • Differential Privacy
+          Synthetic federated-learning demo • DP and secure aggregation disabled
           </p>
         </div>
       </div>
@@ -63,22 +63,22 @@
         <div class="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-mono font-medium" id="serverStatusBadge">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
           <span class="w-2 h-2 rounded-full bg-emerald-400 -ml-3.5"></span>
-          <span id="serverStatusText">TLS 1.3 ONLINE</span>
+          <span id="serverStatusText">API STATUS UNKNOWN</span>
         </div>
 
         <div class="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-mono font-medium">
           <i data-lucide="lock" class="w-3.5 h-3.5"></i>
-          <span>mTLS X.509</span>
+          <span>CLIENT mTLS</span>
         </div>
 
         <div class="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-300 text-xs font-mono font-medium">
           <i data-lucide="key" class="w-3.5 h-3.5"></i>
-          <span>MASKED SEC-AGG</span>
+          <span>SECURE AGG DISABLED</span>
         </div>
 
         <div class="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-mono font-medium">
           <i data-lucide="eye-off" class="w-3.5 h-3.5"></i>
-          <span>DP (ε=1.42, δ=1e-5)</span>
+          <span>DP DISABLED</span>
         </div>
       </div>
 
@@ -98,6 +98,10 @@
             Live Server
           </button>
         </div>
+
+          <button id="startGlobalTrainingBtn" type="button" class="hidden px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white border border-emerald-400/40 text-xs font-semibold transition">
+            Start Global Training
+          </button>
 
         <!-- Connection Settings Button -->
         <button id="configModalBtn" title="Server Connection Configuration" class="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10 text-xs font-medium transition">
@@ -124,9 +128,9 @@
         <div class="my-1.5">
           <div class="text-2xl font-bold font-mono text-white flex items-baseline gap-1">
             <span id="kpiRoundCurrent">4</span>
-            <span class="text-xs text-slate-400 font-sans">/ 5 MAX</span>
+            <span id="kpiRoundTarget" class="text-xs text-slate-400 font-sans">/ 5</span>
           </div>
-          <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
+          <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5" role="progressbar" aria-label="Round update progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="80">
             <div id="kpiRoundProgress" class="bg-gradient-to-r from-cyan-500 to-blue-500 h-full rounded-full transition-all duration-500" style="width: 80%"></div>
           </div>
         </div>
@@ -148,7 +152,7 @@
           </div>
           <p class="text-[11px] text-slate-400 mt-1">Quorum: ≥ 2 clients</p>
         </div>
-        <div class="text-[11px] text-emerald-400 font-mono">
+        <div id="kpiQuorumState" class="text-[11px] text-emerald-400 font-mono">
           ✓ QUORUM SATISFIED
         </div>
       </div>
@@ -163,7 +167,7 @@
           <div class="text-2xl font-bold font-mono text-white" id="kpiTotalSamples">
             1,420
           </div>
-          <p class="text-[11px] text-slate-400 mt-1">Patient records</p>
+          <p id="kpiSamplesLabel" class="text-[11px] text-slate-400 mt-1">Patient records</p>
         </div>
         <div class="text-[10px] text-emerald-400 font-semibold uppercase tracking-wider flex items-center gap-1">
           <i data-lucide="shield" class="w-3 h-3"></i> ZERO RAW DATA
@@ -196,11 +200,11 @@
         <div class="my-1.5">
           <div class="text-2xl font-bold font-mono text-purple-300 flex items-baseline gap-1">
             <span id="kpiDpEpsilon">1.42</span>
-            <span class="text-xs text-slate-400 font-sans">ε / 4.00</span>
+            <span id="kpiDpSuffix" class="text-xs text-slate-400 font-sans">ε / 4.00</span>
           </div>
           <p class="text-[11px] text-slate-400 mt-1">δ = 1e-5 (RDP)</p>
         </div>
-        <div class="text-[11px] text-purple-300 font-mono">
+        <div id="kpiDpState" class="text-[11px] text-purple-300 font-mono">
           BUDGET SECURE (35.5%)
         </div>
       </div>
@@ -208,20 +212,60 @@
       <!-- KPI 6: Global Model & Checkpoint -->
       <div class="glass-panel p-3.5 flex flex-col justify-between">
         <div class="flex items-center justify-between text-xs text-slate-400">
-          <span>CHECKPOINT RECOVERY</span>
+          <span>GLOBAL MODEL</span>
           <i data-lucide="hard-drive" class="w-4 h-4 text-cyan-400"></i>
         </div>
         <div class="my-1.5">
           <div class="text-2xl font-bold font-mono text-cyan-300" id="kpiModelVersion">
             Model v4
           </div>
-          <p class="text-[11px] text-slate-400 mt-1 truncate" id="kpiCheckpointName">round_004/model_v4.pt</p>
+          <p class="text-[11px] text-slate-400 mt-1 truncate" id="kpiCheckpointName">Coordinator state</p>
         </div>
         <div class="text-[11px] text-emerald-400 font-mono flex items-center gap-1">
           <i data-lucide="check" class="w-3 h-3"></i> PERSISTED
         </div>
       </div>
 
+    </section>
+
+    <section id="liveTrainingPanel" class="hidden glass-panel p-4 space-y-3" aria-labelledby="liveTrainingTitle">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h2 id="liveTrainingTitle" class="text-sm font-bold text-white">Live federated training</h2>
+          <p class="text-xs text-slate-400">Real coordinator state and global-model test results; each hospital evaluates only its local held-out split.</p>
+        </div>
+        <div class="flex flex-col items-start sm:items-end gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="saveGlobalCheckpointBtn" type="button" disabled class="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 disabled:bg-slate-800 disabled:text-slate-500 text-white border border-cyan-400/40 text-xs font-semibold transition">
+              <i data-lucide="save" class="inline w-3.5 h-3.5 mr-1"></i>
+              Save Global Model Checkpoint
+            </button>
+            <span id="liveTrainingMessage" class="text-xs text-slate-300" role="status">Connecting to coordinator…</span>
+          </div>
+          <span id="globalCheckpointMessage" class="text-xs text-slate-400" role="status">
+            A checkpoint is also saved automatically after each completed round.
+          </span>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+        <div class="openfl-status-item"><span>Round state</span><strong id="liveRoundStatus">Unavailable</strong></div>
+        <div class="openfl-status-item"><span>Global model</span><strong id="liveModelVersion">Unavailable</strong></div>
+        <div class="openfl-status-item"><span>Coordinator test accuracy</span><strong id="liveCentralAccuracy">Waiting for evaluations</strong></div>
+        <div class="openfl-status-item"><span>Coordinator test samples</span><strong id="liveCentralSamples">Unavailable</strong></div>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="text-slate-400 border-b border-white/10">
+            <tr><th class="py-2 pr-3">Hospital</th><th class="py-2 pr-3">Global-model test accuracy</th><th class="py-2">Local test rows</th></tr>
+          </thead>
+          <tbody class="divide-y divide-white/5">
+            <tr><td class="py-2 pr-3">Hospital 1</td><td id="liveHospital01Accuracy" class="py-2 pr-3">Waiting</td><td id="liveHospital01Samples" class="py-2">—</td></tr>
+            <tr><td class="py-2 pr-3">Hospital 2</td><td id="liveHospital02Accuracy" class="py-2 pr-3">Waiting</td><td id="liveHospital02Samples" class="py-2">—</td></tr>
+            <tr><td class="py-2 pr-3">Hospital 3</td><td id="liveHospital03Accuracy" class="py-2 pr-3">Waiting</td><td id="liveHospital03Samples" class="py-2">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text-[11px] text-amber-300">Coordinator accuracy is the test-sample-weighted mean of hospital-local evaluations, not a pooled central test. Synthetic demo data; not clinical evidence. DP and secure aggregation are not active.</p>
     </section>
 
     <!-- FEDERATED ROUND LIFECYCLE STEPPER -->
@@ -231,7 +275,7 @@
           <i data-lucide="git-commit" class="w-4 h-4 text-cyan-400"></i>
           Round Lifecycle Synchronization Pipeline
         </span>
-        <span class="text-[11px] font-mono text-cyan-400" id="currentLifecycleLabel">Stage 6/7: Robust Aggregation & FedAvg Complete</span>
+        <span class="text-[11px] font-mono text-cyan-400" id="currentLifecycleLabel" role="status" aria-live="polite">Stage 6/7: Robust Aggregation & FedAvg Complete</span>
       </div>
       <div class="flex items-center justify-between min-w-[650px] relative px-2">
         <!-- Step 1 -->
@@ -252,12 +296,12 @@
         <!-- Step 4 -->
         <div class="stepper-node completed" id="step4">
           <div class="stepper-circle">4</div>
-          <span class="text-[11px] font-medium mt-1 text-slate-300">DP Local Train</span>
+          <span class="text-[11px] font-medium mt-1 text-slate-300">Local Training</span>
         </div>
         <!-- Step 5 -->
         <div class="stepper-node completed" id="step5">
           <div class="stepper-circle">5</div>
-          <span class="text-[11px] font-medium mt-1 text-slate-300">Masked Updates</span>
+          <span class="text-[11px] font-medium mt-1 text-slate-300">Updates Submitted</span>
         </div>
         <!-- Step 6 -->
         <div class="stepper-node active" id="step6">
@@ -429,7 +473,7 @@
           <div class="mt-4 p-3 rounded-lg bg-cyan-950/40 border border-cyan-800/40 text-xs text-cyan-200/90 flex items-start gap-2.5">
             <i data-lucide="info" class="w-4 h-4 text-cyan-400 shrink-0 mt-0.5"></i>
             <div>
-              <span class="font-semibold text-cyan-300">Privacy Guarantee:</span> The server never receives raw patient records or hospital CSVs. Clients train locally on isolated laptops and transmit only differential-private, pairwise-masked weight vectors.
+              <span class="font-semibold text-cyan-300">Data handling:</span> Hospital CSV rows stay local; clients send model parameters and aggregate test metrics. Differential privacy and secure aggregation are disabled in this demo.
             </div>
           </div>
         </div>
@@ -445,12 +489,12 @@
             <div>
               <h3 class="text-sm font-bold text-white flex items-center gap-2">
                 <i data-lucide="trending-up" class="w-4 h-4 text-cyan-400"></i>
-                Federated Global Model Accuracy & F1-Score
+                Simulator Accuracy & F1-Score
               </h3>
               <p class="text-xs text-slate-400">Tabular Diabetes Binary Classification (PyTorch MLP)</p>
             </div>
             <div class="text-xs font-mono font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-              AUC: 0.884 • Acc: 84.6%
+              Simulator values only
             </div>
           </div>
           <div class="h-64">
@@ -542,7 +586,7 @@
             </div>
             <h3 class="text-base font-bold text-white mt-2">5 Federated Rounds</h3>
             <p class="text-xs text-slate-400 mt-1">
-              Hospitals train for 3 local epochs each round, apply differential privacy noise, and submit masked updates. Global model converges to 84.6% accuracy.
+              Simulator-only scenario. The live path trains locally and averages model parameters; differential privacy and masking are disabled.
             </p>
           </div>
           <div class="mt-4 pt-3 border-t border-white/10 flex items-center justify-between">
@@ -814,7 +858,7 @@
           <div class="p-3 rounded-lg bg-slate-900 border border-white/10 space-y-1.5 text-xs font-mono">
             <div class="text-slate-400">Calculated RDP Privacy Spent:</div>
             <div class="text-xl font-bold text-purple-300" id="dpComputedEpsilon">ε = 1.42</div>
-            <div class="text-[11px] text-emerald-400">Strict Privacy Guarantee (ε &lt; 2.0 = Strong Protection)</div>
+            <div class="text-[11px] text-amber-300">Demo setting only: no differential privacy noise is applied.</div>
           </div>
         </div>
 

@@ -5,7 +5,7 @@ Hospital identity:
 - `hospital_02`
 - `Hospital 02 – Federated Learning Client`
 
-This frontend preserves the existing dataset-quality and evaluation dashboard and adds a Hospital 02-only patient database and clearly labeled local training/communication demonstrations.
+This frontend preserves the existing dataset-quality and evaluation dashboard and adds a Hospital 02-only patient database, a real shared-round control, and feature-only global-model prediction.
 
 ## Design profile
 
@@ -25,6 +25,8 @@ Pages:
 - Evaluation Laboratory
 - Model Comparison (read-only)
 - Dataset and Model History (timeline)
+- Local Training (coordinator-backed round status and shared-round action)
+- Patient Database (local records and transient diabetes prediction)
 
 Architecture modules:
 
@@ -51,7 +53,7 @@ Then open:
 
 Use the in-app API Settings panel to configure:
 
-- Central API base URL (default `https://127.0.0.1:8443`)
+- Central API base URL (default `http://localhost:8443`)
 - Local agent API base URL (optional; required for dataset/evaluation reports)
 - Request timeout
 - Stale-data threshold
@@ -69,25 +71,28 @@ The portal only assumes central endpoints that are verified in the current serve
 ## Hospital 02 local dataset
 
 - The patient table reads only `data/hospital2.csv`, served at `/data/hospital2.csv` by `serve.py`.
+- Dataset readiness and basic schema/numeric/range checks are computed locally from that CSV; patient rows are not sent to the central server.
 - Added records are stored in browser local storage under the Hospital 02-specific key `hospital_02_patient_records_v1`; the source CSV is not changed.
 - Browser storage is for synthetic demonstration records only. Do not enter identifiable patient data.
 - The patient table does not read or write Hospital 01 or Hospital 03 data.
 
-## Local training and communication demonstration
+## Federated training and prediction
 
-The Local Training page animates progress and records browser-local activity timestamps. It does not execute model training or send a model update. The existing central `POST /training/update` endpoint requires the Hospital 02 mTLS identity and a genuine protected update; this browser workflow has neither and makes no request to it.
+The Local Training page's **Start Local Training & Send Update** action starts one shared round through `POST /training/local/start-round`. All three connected hospital workers independently join, train on their local partitions, and submit mTLS-protected updates; starting one client alone cannot produce a complete round.
+
+The Patient Database's diabetes check sends only eight numeric feature values to `POST /training/predict`, which runs the current aggregated global model and does not persist the request. Use synthetic values only; the result is a classroom demo and not a medical diagnosis.
 
 ## Privacy and safety behavior
 
 - Raw rows are displayed only in the Hospital 02 patient database page.
-- No CSV upload or patient-data API request is made.
+- CSV records and added patient rows are not uploaded. The explicit prediction form sends its entered feature values to the coordinator and does not save them.
 - Existing central/local aggregate dashboards remain unchanged and show explicit unavailable states when their data sources are absent.
 
 ## Current integration status
 
-Central status/model metadata is supported through verified server endpoints.
+The overview reads the coordinator-reported model version and round from `GET /health`. Full model metadata remains protected by hospital mTLS and is not fetched by the browser.
 
-Local dataset validation and local evaluation require a future hospital-local agent exposing approved aggregate summaries.
+Basic dataset readiness is verified locally. Advanced validation history and local evaluation still require a hospital-local agent exposing approved aggregate summaries.
 
 See:
 

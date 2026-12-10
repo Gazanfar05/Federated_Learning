@@ -10,7 +10,14 @@ from client.training.model import DiabetesMLP
 from client.utils.metrics import compute_classification_metrics, update_norm
 
 
-def train_local_model(global_model, local_dataset, epochs: int = 3, learning_rate: float = 0.001, batch_size: int = 32):
+def train_local_model(
+    global_model,
+    local_dataset,
+    epochs: int = 3,
+    learning_rate: float = 0.001,
+    batch_size: int = 32,
+    evaluation_dataset=None,
+):
     """Train a copy of the global model on this hospital's local dataset.
 
     Args:
@@ -45,7 +52,14 @@ def train_local_model(global_model, local_dataset, epochs: int = 3, learning_rat
             running_loss += loss.item() * xb.size(0)
         epoch_loss = running_loss / len(loader.dataset)
 
-    validation_metrics = evaluate_model(model, loader)
+    evaluation_loader = (
+        torch.utils.data.DataLoader(
+            evaluation_dataset, batch_size=batch_size, shuffle=False
+        )
+        if evaluation_dataset is not None
+        else loader
+    )
+    validation_metrics = evaluate_model(model, evaluation_loader)
     training_metrics = {
         "training_loss": float(epoch_loss),
         "validation_loss": float(validation_metrics["loss"]),

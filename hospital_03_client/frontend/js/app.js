@@ -1,6 +1,13 @@
 import { DEFAULT_API_BASE_URL, HOSPITAL_ID, HOSPITAL_NAME, getApiBaseUrl, saveApiBaseUrl } from "./config.js";
-import { fetchHealth, fetchModelMetadata } from "./api.js";
-import { LocalDashboard } from "./local-dashboard.js";
+import {
+  fetchHealth,
+  fetchTrainingStatus,
+  fetchMonitoringMetrics,
+  fetchUpdateReviews,
+  fetchMonitoringEvents,
+  startLocalTrainingRound,
+} from "./api.js?v=local-status-4";
+import { LocalDashboard } from "./local-dashboard.js?v=local-status-4";
 import {
   append,
   definitionList,
@@ -13,7 +20,7 @@ import {
   renderModelManifest,
   sectionHeading,
   statePill,
-} from "./components.js";
+} from "./components.js?v=local-status-4";
 
 // Page metadata drives navigation labels; each renderer below builds its matching section.
 const pages = {
@@ -31,7 +38,13 @@ const pages = {
 const state = {
   page: "overview",
   health: { loading: false, data: null, error: null, updatedAt: null },
+  coordinatorStatus: { loading: false, data: null, error: null, updatedAt: null },
   model: { loading: false, data: null, error: null, updatedAt: null },
+  metrics: { data: null, error: null, updatedAt: null },
+  updateReviews: { data: null, error: null, updatedAt: null },
+  events: { data: null, error: null, updatedAt: null },
+  trainingActionPending: false,
+  trainingActionMessage: "All connected hospital clients will train on their local partitions and send updates.",
   notice: "",
 };
 
@@ -56,6 +69,7 @@ pageContent.addEventListener("submit", (event) => {
 });
 pageContent.addEventListener("click", (event) => {
   if (event.target.closest("[data-action='refresh']")) refreshData();
+  if (event.target.closest("[data-action='start-local-training']")) startLocalTraining();
 });
 window.addEventListener("hashchange", () => navigate(location.hash.slice(1), false));
 
@@ -84,7 +98,17 @@ function render() {
   if (state.page === "audit") renderAudit();
   if (state.page === "warnings") renderWarnings();
   if (state.page === "patients") localDashboard.renderPatients(pageContent);
-  if (state.page === "training") localDashboard.renderTraining(pageContent);
+  if (state.page === "training") {
+    localDashboard.renderTraining(
+      pageContent,
+      state.coordinatorStatus.data,
+      state.metrics.data,
+      state.updateReviews.data?.updates || [],
+      state.events.data?.events || [],
+      state.trainingActionPending,
+      state.trainingActionMessage,
+    );
+  }
   updateApiIndicator();
   if (state.notice) {
     announcer.textContent = state.notice;
@@ -98,25 +122,73 @@ function renderOverview() {
   pageContent.append(sectionHeading(
     "HOSPITAL 03 · SECURITY OPERATIONS",
     "Security overview",
-    "A read-only view of coordinator connectivity and model metadata. Authentication, OpenFL runtime state, and artifact integrity are not inferred.",
+    "Coordinator connectivity, round progress, local-test metrics, and update receipts reported by the backend.",
     headingAction,
   ));
 
   const summary = element("div", "summary-grid");
   summary.append(summaryCard("Central API", renderConnectionStatus(state.health), healthDetail()));
-  summary.append(summaryCard("Application session", statePill("Not exposed", "neutral"), "No session-status API is available."));
+  const modelVersion = state.model.data?.model_version;
+  const currentRound = state.model.data?.round_id;
+  const modelState = modelVersion !== undefined && currentRound !== undefined
+    ? `v${modelVersion} · Round ${currentRound}`
+    : "Waiting for coordinator";
+  const activityState = state.coordinatorStatus.data
+    ? state.coordinatorStatus.data.running ? "Training is active." : "No training is currently active."
+    : "Training activity is unavailable.";
+  summary.append(summaryCard(
+    "Coordinator Model",
+    statePill(modelState, modelVersion === undefined ? "neutral" : "success"),
+    `${activityState} Version and round are coordinator-reported; this is not model-weight delivery.`,
+  ));
+  const progress = state.coordinatorStatus.data?.training_progress || {};
+  summary.append(summaryCard(
+    "Round progress",
+    statePill(
+      state.coordinatorStatus.data?.running
+        ? `${progress.submitted_updates || 0}/${progress.required_updates || 0} updates`
+        : "Idle",
+      state.coordinatorStatus.data?.running ? "pending" : "neutral",
+    ),
+    state.coordinatorStatus.data?.running
+      ? `${progress.percent || 0}% of required hospital updates accepted.`
+      : `No active job · current round ${currentRound ?? 0}.`,
+  ));
+  const localEvaluation = state.metrics.data?.per_hospital?.[HOSPITAL_ID];
+  summary.append(summaryCard(
+    "Global model evaluation",
+    statePill(
+      localEvaluation ? `${(localEvaluation.accuracy * 100).toFixed(1)}% accuracy` : "Awaiting first completed round",
+      localEvaluation ? "success" : "neutral",
+    ),
+    localEvaluation
+      ? `Model v${localEvaluation.model_version} · ${localEvaluation.test_samples} local test rows.`
+      : "This hospital evaluates the aggregated model using its local test split.",
+  ));
+  const dataset = localDashboard.getDatasetSummary();
+  summary.append(summaryCard(
+    "Browser CSV Preview",
+    statePill(dataset.ready ? "Ready" : dataset.error ? "Not ready" : "Checking", dataset.ready ? "success" : "neutral"),
+    dataset.ready
+      ? `${dataset.sampleCount} browser CSV preview rows passed schema, numeric, and range checks; records stay in this browser.`
+      : dataset.error || "Checking the Hospital 03 local CSV.",
+  ));
   summary.append(summaryCard("OpenFL collaborator", statePill("No evidence", "neutral"), "No genuine OpenFL runtime status is exposed."));
   summary.append(summaryCard("Artifact verification", statePill("Not verified", "warning"), "No artifact bytes or trusted digest are available."));
   pageContent.append(summary);
 
   const layout = element("div", "content-grid overview-grid");
-  const modelPanel = panel("Current model metadata", "Coordinator response — informational only.");
-  const data = state.model.data;
+  const modelPanel = panel("Coordinator-reported model state", "Public status includes model metadata; weights remain on the authenticated mTLS route.");
+  const data = {
+    ...state.model.data,
+    model_version: state.model.data?.model_version ?? state.health.data?.model_version,
+    round_id: state.model.data?.round_id ?? state.health.data?.round,
+  };
   modelPanel.body.append(definitionList([
     ["Model version", data?.model_version === undefined ? "Unavailable" : `v${data.model_version}`],
     ["Round number", data?.round_id ?? "Unavailable"],
     ["Architecture", data?.architecture ?? "Unavailable"],
-    ["Reported digest", data?.update_hash ?? "Unavailable", "mono digest-value"],
+    ["Reported model digest", data?.model_digest ?? "Not reported", "mono digest-value"],
   ]));
   if (state.model.error) modelPanel.body.append(errorBox(state.model.error, state.model.updatedAt));
   append(modelPanel.body, metadataLink("View complete manifest", "integrity"));
@@ -125,39 +197,67 @@ function renderOverview() {
   const warningsPanel = panel("Current checks", "Observed state only; unsupported checks remain unavailable.");
   warningsPanel.body.append(checkList([
     ["Central API health", checkState(state.health), healthDetail()],
-    ["Model metadata", checkState(state.model), modelDetail()],
+    ["Coordinator model state", checkState(state.model), modelDetail()],
     ["Session status", "Unavailable", "No session endpoint."],
-    ["Audit event source", "Unavailable", "No structured event endpoint."],
+    ["Audit event source", state.events.data ? "Available" : "Waiting", "Coordinator monitoring events."],
   ]));
   layout.append(warningsPanel.wrapper);
   pageContent.append(layout);
 
   const timelinePanel = panel("Most recent audit events", "Only sourced events can appear here.");
-  const eventEmpty = element("div", "compact-empty");
-  append(eventEmpty, element("span", "compact-empty-mark", "—"), element("p", "", "No event source is currently available."));
-  timelinePanel.body.append(eventEmpty);
+  const recentEvents = state.events.data?.events || [];
+  if (recentEvents.length) {
+    timelinePanel.body.append(renderAuditTimeline(recentEvents.slice(0, 3).map((event) => ({
+      event_type: event.event_type,
+      timestamp: event.timestamp,
+      hospital_id: event.client_id || "Coordinator",
+      round_number: event.round_id,
+      operation_id: event.training_job_id,
+      message: [event.client_id, event.reason, event.update_hash].filter(Boolean).join(" · ") || event.event_type,
+      source: "Coordinator monitoring API",
+    }))));
+  } else {
+    const eventEmpty = element("div", "compact-empty");
+    append(eventEmpty, element("span", "compact-empty-mark", "—"), element("p", "", "No coordinator events recorded yet."));
+    timelinePanel.body.append(eventEmpty);
+  }
   append(timelinePanel.body, metadataLink("Open audit timeline", "audit"));
   pageContent.append(timelinePanel.wrapper);
 }
 
 /** Present reported model metadata and list the independent evidence still needed for verification. */
 function renderIntegrity() {
+  const coordinatorModel = {
+    ...state.model.data,
+    model_version: state.model.data?.model_version ?? state.health.data?.model_version,
+    round_id: state.model.data?.round_id ?? state.health.data?.round,
+  };
   pageContent.append(sectionHeading(
     "MODEL PROVENANCE",
     "Model integrity",
     "Inspect what the coordinator reports without treating metadata as cryptographic verification.",
   ));
-  pageContent.append(renderModelManifest(state.model.data));
+  pageContent.append(renderModelManifest(coordinatorModel));
   if (state.model.error) pageContent.append(errorBox(state.model.error, state.model.updatedAt));
 
   const notes = panel("Verification requirements", "A verified state requires all of the following.");
   notes.body.append(checkList([
-    ["Artifact retrieval", "Unavailable", "No route currently provides the model artifact bytes."],
-    ["Trusted expected digest", "Unavailable", "No signed or otherwise trusted manifest is exposed."],
-    ["Independent digest calculation", "Not performed", "No bytes are available for local hashing."],
-    ["Digest comparison", "Not performed", "There are no two trusted values to compare."],
+    ["Artifact delivery", "mTLS client route", "The hospital client downloads weights through the authenticated route; the browser is not given model vectors."],
+    ["Coordinator-reported digest", coordinatorModel.model_digest ? "Available" : "Not reported", "Metadata digest; no independent signature is asserted."],
+    ["Independent digest calculation", "Not performed", "The browser does not retrieve the protected model bytes."],
+    ["Digest comparison", "Not performed", "No separately trusted expected digest is available."],
   ]));
   pageContent.append(notes.wrapper);
+
+  const dataset = localDashboard.getDatasetSummary();
+  const datasetPanel = panel("Hospital 03 browser CSV preview", "Basic validation runs locally; these preview rows are separate from the expanded federated train/test splits. No patient rows are sent to the coordinator.");
+  datasetPanel.body.append(definitionList([
+    ["Readiness", dataset.ready ? "Ready" : dataset.error ? "Not ready" : "Checking"],
+    ["Validated preview rows", dataset.sampleCount ?? "Unavailable"],
+    ["Features checked", dataset.ready ? dataset.featureCount : "Unavailable"],
+    ["Required columns and row ranges", dataset.ready ? "Passed" : "Unavailable"],
+  ]));
+  pageContent.append(datasetPanel.wrapper);
 }
 
 /** Show the fixed hospital identifier, API health/configuration, and endpoint form without exposing credentials. */
@@ -190,6 +290,9 @@ function renderIdentity() {
       ["Last successful check", formatTimestamp(state.health.updatedAt)],
       ["Observed status", state.health.data?.status ?? "Unavailable"],
       ["Reported service", state.health.data?.service ?? "Unavailable"],
+      ["Current model version", state.model.data?.model_version === undefined ? "Unavailable" : `v${state.model.data.model_version}`],
+      ["Current round", state.model.data?.round_id === undefined ? "Unavailable" : String(state.model.data.round_id)],
+      ["Round activity", state.coordinatorStatus.data ? state.coordinatorStatus.data.running ? "Training active" : "Idle" : "Unavailable"],
       ["Last health failure", state.health.error ?? "None observed"],
     ]),
   );
@@ -220,39 +323,58 @@ function renderIdentity() {
   pageContent.append(configPanel.wrapper);
 }
 
-/** Explain the unavailable update-review evidence without submitting or inventing update records. */
+/** Show sanitized update-review receipts supplied by the coordinator. */
 function renderUpdates() {
   pageContent.append(sectionHeading(
     "READ-ONLY REVIEW",
     "Update integrity review",
-    "This page is prepared for future update records. It does not submit, accept, or reject model updates.",
+    "Coordinator receipts show whether Hospital 03's locally trained model update was accepted for aggregation.",
   ));
 
-  const updatePanel = panel("Update artifact record", "No update-review endpoint or persisted review record is available.");
-  updatePanel.body.append(definitionList([
-    ["Update identifier", "Unavailable"],
-    ["Base-model version", "Unavailable"],
-    ["Round identifier", "Unavailable"],
-    ["Artifact digest", "Unavailable"],
-    ["Digest-verification status", "Unavailable"],
-    ["Validation state", "Unavailable"],
-    ["Server receipt identifier", "Unavailable"],
-    ["Acceptance / rejection reason", "Unavailable"],
+  const updates = state.updateReviews.data?.updates || [];
+  const latest = updates[0];
+  const updatePanel = panel("Update artifact record", "Metadata only; model vectors are not returned to browser clients.");
+  updatePanel.body.append(definitionList(latest ? [
+    ["Update identifier", latest.update_id],
+    ["Training job", latest.training_job_id || "Not associated"],
+    ["Base-model version", latest.model_version === undefined ? "Not reported" : `v${latest.model_version}`],
+    ["Round identifier", latest.round_id],
+    ["Submitted digest", latest.update_hash || "Not provided"],
+    ["Digest verification", latest.digest_status],
+    ["Artifact status", latest.artifact_status],
+    ["Submission status", latest.status],
+    ["Acceptance / rejection reason", latest.reason],
+    ["Server receipt time", formatTimestamp(new Date(latest.received_at))],
+  ] : [
+    ["Update status", "No update has been recorded for Hospital 03 yet"],
+    ["Coordinator connection", state.updateReviews.error || "Monitoring endpoint connected"],
+    ["Next step", "The client submits an update after the central server starts a round."],
   ]));
+  if (state.updateReviews.error) updatePanel.body.append(errorBox(state.updateReviews.error, state.updateReviews.updatedAt));
   const note = element("div", "notice notice-slate");
-  append(note, element("span", "notice-mark", "i"), element("p", "", "The demonstration coordinator's POST /training/update route is not used here and is not represented as genuine OpenFL transport or update submission."));
+  append(note, element("span", "notice-mark", "i"), element("p", "", "Digest values are client-submitted and are not independently verified. Accepted update vectors are retained in coordinator memory for aggregation; patient rows remain at each hospital."));
   updatePanel.body.append(note);
   pageContent.append(updatePanel.wrapper);
 }
 
-/** Render the sourced-event-only audit view and its explicit unavailable-source states. */
+/** Render coordinator-sourced events without representing them as OpenFL lifecycle evidence. */
 function renderAudit() {
   pageContent.append(sectionHeading(
     "EVENT PROVENANCE",
     "Audit timeline",
-    "Application and OpenFL lifecycle events are distinct sources. No event is fabricated from a health check or model response.",
+    "Coordinator round, update, and evaluation events are sourced from the monitoring API. They are not represented as OpenFL lifecycle events.",
   ));
-  pageContent.append(renderAuditTimeline());
+  const events = (state.events.data?.events || []).map((event) => ({
+    event_type: event.event_type,
+    timestamp: event.timestamp,
+    hospital_id: event.client_id || "Coordinator",
+    round_number: event.round_id,
+    operation_id: event.training_job_id,
+    message: [event.client_id, event.reason, event.update_hash].filter(Boolean).join(" · ") || event.event_type,
+    source: "Coordinator monitoring API",
+  }));
+  pageContent.append(renderAuditTimeline(events));
+  if (state.events.error) pageContent.append(errorBox(state.events.error, state.events.updatedAt));
 }
 
 /** Separate response-backed incidents from future checks that cannot currently be verified. */
@@ -281,8 +403,8 @@ function renderWarnings() {
     ["Digest mismatch", "Unavailable check", "No trusted expected digest or artifact bytes."],
     ["Stale model version", "Unavailable check", "No freshness policy or trusted version reference."],
     ["Invalid manifest", "Unavailable check", "No signed manifest is exposed."],
-    ["Unavailable audit source", "Unavailable", "No event endpoint is exposed."],
-    ["Rejected update", "Unavailable check", "No read-only update-review endpoint is exposed."],
+    ["Coordinator event source", state.events.data ? "Available" : "Waiting", "Monitoring events endpoint."],
+    ["Update review source", state.updateReviews.data ? "Available" : "Waiting", "Sanitized update receipts endpoint."],
   ]));
   pageContent.append(documented.wrapper);
 }
@@ -336,6 +458,43 @@ function metadataLink(label, page) {
   return link;
 }
 
+/** Start one real coordinator round and refresh status until the aggregate completes or times out. */
+async function startLocalTraining() {
+  if (state.trainingActionPending || state.coordinatorStatus.data?.running) return;
+  state.trainingActionPending = true;
+  state.trainingActionMessage = "Starting a shared federated round...";
+  render();
+  try {
+    const started = await startLocalTrainingRound();
+    const roundId = Number(started.round_id);
+    if (!Number.isInteger(roundId) || roundId < 1) {
+      throw new Error("Coordinator returned an invalid round identifier.");
+    }
+    state.trainingActionMessage = `Round ${roundId} started. All connected hospital clients train locally and send updates.`;
+    const deadline = Date.now() + 150000;
+    while (Date.now() < deadline) {
+      const status = await fetchTrainingStatus();
+      state.coordinatorStatus = { loading: false, data: status, error: null, updatedAt: new Date() };
+      render();
+      if (status.current_round === roundId && status.round_status === "COMPLETED") {
+        state.trainingActionMessage = `Round ${roundId} completed; the global model was aggregated and distributed to hospital clients.`;
+        await refreshData();
+        return;
+      }
+      if (status.current_round === roundId && status.round_status === "FAILED") {
+        throw new Error(`Round ${roundId} failed. Check coordinator activity for details.`);
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    }
+    state.trainingActionMessage = `Round ${roundId} is still in progress. Refresh the page to check coordinator status.`;
+  } catch (error) {
+    state.trainingActionMessage = `Training could not start or complete: ${error.message}`;
+  } finally {
+    state.trainingActionPending = false;
+    render();
+  }
+}
+
 /** Derive overview copy from the health snapshot, retaining stale-success context when requests fail. */
 function healthDetail() {
   if (state.health.error) return state.health.updatedAt
@@ -347,10 +506,16 @@ function healthDetail() {
 
 /** Derive metadata availability copy from the model snapshot without implying artifact verification. */
 function modelDetail() {
+  if (state.model.data?.model_version !== undefined && state.model.data?.round_id !== undefined) {
+    const activity = state.coordinatorStatus.data
+      ? state.coordinatorStatus.data.running ? "A round is active." : "No training is currently active."
+      : "Round activity is unavailable.";
+    return `${activity} Version and round are coordinator-reported; authenticated model metadata is not exposed to browser clients.`;
+  }
   if (state.model.error) return state.model.updatedAt
-    ? `Stale metadata · last success ${formatTimestamp(state.model.updatedAt)}`
+    ? `Stale coordinator state · last success ${formatTimestamp(state.model.updatedAt)}`
     : state.model.error;
-  return state.model.data ? "Metadata response received; artifact not verified." : "Waiting for model metadata.";
+  return "Waiting for coordinator health.";
 }
 
 /** Reduce one API snapshot into the status labels shown in read-only check lists. */
@@ -382,29 +547,70 @@ function updateApiIndicator() {
   }[status];
 }
 
-/** Fetch health and model metadata concurrently, retain last-success data on failure, then repaint the page. */
+/** Fetch public coordinator health and expose only its reported model version/round to the browser. */
 async function refreshData() {
   if (state.health.loading || state.model.loading) return;
   state.health.loading = true;
+  state.coordinatorStatus.loading = true;
   state.model.loading = true;
   state.health.error = null;
   state.model.error = null;
   state.notice = "Refreshing read-only coordinator health and model metadata.";
   render();
 
-  const results = await Promise.allSettled([fetchHealth(), fetchModelMetadata()]);
+  const results = await Promise.allSettled([
+    fetchHealth(),
+    fetchTrainingStatus(),
+    fetchMonitoringMetrics(),
+    fetchUpdateReviews(),
+    fetchMonitoringEvents(),
+  ]);
   const timestamp = new Date();
-  [state.health, state.model].forEach((snapshot, index) => {
-    snapshot.loading = false;
-    const result = results[index];
+  const [healthResult, statusResult, metricsResult, updatesResult, eventsResult] = results;
+  state.health.loading = false;
+  state.coordinatorStatus.loading = false;
+  state.model.loading = false;
+  if (healthResult.status === "fulfilled") {
+    state.health.data = healthResult.value;
+    state.health.error = null;
+    state.health.updatedAt = timestamp;
+  } else {
+    state.health.error = healthResult.reason instanceof Error ? healthResult.reason.message : "Request failed.";
+  }
+  if (statusResult.status === "fulfilled") {
+    state.coordinatorStatus.data = statusResult.value;
+    state.coordinatorStatus.error = null;
+    state.coordinatorStatus.updatedAt = timestamp;
+  } else {
+    state.coordinatorStatus.error = statusResult.reason instanceof Error ? statusResult.reason.message : "Request failed.";
+  }
+  for (const [result, target] of [
+    [metricsResult, state.metrics],
+    [updatesResult, state.updateReviews],
+    [eventsResult, state.events],
+  ]) {
     if (result.status === "fulfilled") {
-      snapshot.data = result.value;
-      snapshot.error = null;
-      snapshot.updatedAt = timestamp;
+      target.data = result.value;
+      target.error = null;
+      target.updatedAt = timestamp;
     } else {
-      snapshot.error = result.reason instanceof Error ? result.reason.message : "Request failed.";
+      target.error = result.reason instanceof Error ? result.reason.message : "Request failed.";
     }
-  });
+  }
+  const health = state.health.data || {};
+  const coordinator = state.coordinatorStatus.data || {};
+  const modelVersion = coordinator.model_version ?? health.model_version;
+  const currentRound = coordinator.current_round ?? health.round;
+  state.model.data = modelVersion === undefined && currentRound === undefined
+    ? null
+    : {
+        ...coordinator,
+        model_version: modelVersion,
+        round_id: currentRound,
+        model_digest: coordinator.model_digest || health.model_digest,
+      };
+  state.model.error = state.model.data ? null : state.health.error || state.coordinatorStatus.error;
+  state.model.updatedAt = state.model.data ? timestamp : state.model.updatedAt;
   state.notice = "Refresh complete.";
   render();
 }
@@ -430,7 +636,7 @@ function saveApiConfiguration(value) {
 
 // Load browser-local patient data independently of API refresh; repaint local pages when it becomes available.
 localDashboard.loadDataset().then(() => {
-  if (state.page === "patients" || state.page === "training") render();
+  render();
 });
 navigate(location.hash.slice(1) || "overview", false);
 refreshData();

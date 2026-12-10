@@ -1,4 +1,12 @@
-import { element, append, panel, sectionHeading } from "./components.js";
+import {
+  append,
+  definitionList,
+  element,
+  panel,
+  sectionHeading,
+  statePill,
+} from "./components.js?v=local-status-4";
+import { predictDiabetes } from "./api.js?v=local-status-4";
 
 const STORAGE_KEY = "hospital_03_patient_records_v1";
 // Column schema and value bounds are shared by CSV parsing, browser-record validation, and form creation.
@@ -14,37 +22,13 @@ const FIELDS = [
   { key: "outcome", header: "Outcome", min: 0, max: 1, integer: true },
 ];
 
-const TRAINING_STEPS = [
-  ["Initializing Hospital 03...", "Training initialization"],
-  ["Accessing local patient dataset...", "Dataset loading"],
-  ["Preparing local training environment...", null],
-  ["Training Diabetes Prediction Model...", "Local model training"],
-  ["Calculating updated model parameters...", null],
-];
-
-// These are display-only progress messages; this dashboard does not execute or transmit model operations.
-const TRANSFER_STEPS = [
-  "Connecting to central aggregation server...",
-  "Preparing trained model update...",
-  "Securing model parameters...",
-  "Transferring model update...",
-  "Awaiting central server confirmation...",
-];
-
 export class LocalDashboard {
-  /** Maintain CSV/browser records and transient training-demo state for the patients and training pages. */
-  /** Initialize empty local data and idle demo flags; loadDataset fills records after page startup. */
+  /** Maintain Hospital 03 CSV/browser records and local activity state. */
   constructor() {
     this.records = [];
     this.addedRecords = [];
+    this.sourceRecordCount = null;
     this.datasetLoaded = false;
-    this.trainingInProgress = false;
-    this.trainingComplete = false;
-    this.trainingRecordCount = 0;
-    this.transferInProgress = false;
-    this.transferComplete = false;
-    this.trainingProgress = { message: "", value: 0 };
-    this.transferProgress = { message: "", value: 0 };
     this.activity = [];
   }
 
@@ -88,10 +72,22 @@ export class LocalDashboard {
 
       this.records = sourceRecords.concat(saved);
       this.addedRecords = saved;
+      this.sourceRecordCount = sourceRecords.length;
       this.datasetLoaded = true;
     } catch (error) {
+      this.datasetLoaded = false;
+      this.sourceRecordCount = null;
       this.datasetError = error.message;
     }
+  }
+
+  getDatasetSummary() {
+    return {
+      ready: this.datasetLoaded,
+      sampleCount: this.sourceRecordCount,
+      featureCount: FIELDS.length - 1,
+      error: this.datasetError || null,
+    };
   }
 
   /** Check a CSV or form/localStorage record against FIELDS bounds and integer requirements. */
@@ -121,7 +117,7 @@ export class LocalDashboard {
     count.textContent = this.datasetLoaded ? `${this.records.length} total records` : "Records unavailable";
     const addButton = element("button", "button button-primary", "Add New Patient");
     addButton.type = "button";
-    addButton.disabled = !this.datasetLoaded || this.trainingInProgress || this.transferInProgress;
+    addButton.disabled = !this.datasetLoaded;
     addButton.addEventListener("click", () => this.openPatientDialog(target));
     append(toolbar, count, addButton);
     database.body.append(toolbar);
@@ -132,6 +128,7 @@ export class LocalDashboard {
       element("p", "", "Browser storage is for synthetic demonstration records only. Do not enter identifiable patient data. Added records are not sent to any server and do not modify the source CSV."),
     );
     database.body.append(localityNote);
+    database.body.append(this.predictionPanel());
 
     if (this.datasetError) {
       const error = element("div", "error-box");
@@ -181,6 +178,58 @@ export class LocalDashboard {
     tableScroll.append(table);
     database.body.append(tableScroll);
     target.append(database.wrapper);
+  }
+
+  /** Build a feature-only inference form for synthetic inputs; no patient identifier or outcome is sent. */
+  predictionPanel() {
+    const result = panel("New Patient Diabetes Check", "Current federated global model · demonstration only.");
+    const note = element("p", "page-description", "Enter the eight clinical features to get a positive/negative result. The values are sent to the coordinator API for inference and are not saved. Use synthetic data only; this is not a medical diagnosis.");
+    const form = element("form", "patient-form-grid");
+    const fields = [
+      ["pregnancies", "Pregnancies", 0, 20, "1"],
+      ["glucose", "Glucose", 0, 400, "1"],
+      ["blood_pressure", "Blood Pressure", 0, 250, "1"],
+      ["skin_thickness", "Skin Thickness", 0, 100, "1"],
+      ["insulin", "Insulin", 0, 1000, "1"],
+      ["bmi", "BMI", 0, 100, "0.1"],
+      ["diabetes_pedigree_function", "Diabetes Pedigree Function", 0, 3, "0.001"],
+      ["age", "Age", 1, 120, "1"],
+    ];
+    fields.forEach(([name, labelText, min, max, step]) => {
+      const label = element("label", "patient-field", labelText);
+      const input = element("input", "patient-input");
+      input.name = name;
+      input.type = "number";
+      input.min = String(min);
+      input.max = String(max);
+      input.step = step;
+      input.required = true;
+      label.append(input);
+      form.append(label);
+    });
+    const button = element("button", "button button-primary", "Check Diabetes");
+    button.type = "submit";
+    const status = element("p", "page-description", "");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    form.append(button);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      button.disabled = true;
+      status.textContent = "Scoring this synthetic example with the current global model...";
+      const features = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, Number(value)]));
+      try {
+        const prediction = await predictDiabetes(features);
+        status.textContent = `${prediction.label} · probability ${(prediction.probability * 100).toFixed(1)}% · model v${prediction.model_version}, round ${prediction.round_id}. Demo prediction only; not a medical diagnosis.`;
+      } catch (error) {
+        status.textContent = `Prediction unavailable: ${error.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    result.body.append(note, form, status);
+    return result.wrapper;
   }
 
   /** Create and display the patient form inside target; submit delegates validation/persistence to addPatient. */
@@ -286,9 +335,6 @@ export class LocalDashboard {
 
     this.addedRecords = nextAddedRecords;
     this.records.push(patient);
-    this.trainingComplete = false;
-    this.trainingRecordCount = 0;
-    this.transferComplete = false;
     dialog.close();
     this.renderPatients(target);
     this.appendActivity("Patient record added", "A Hospital 03 record was saved in this browser's local dataset.");
@@ -328,213 +374,95 @@ export class LocalDashboard {
     });
   }
 
-  /** Build a clearly labeled frontend-only training/transfer demonstration and its activity history in target. */
-  renderTraining(target) {
+  /** Show real coordinator round status, hospital-local evaluation, update review, and sourced events. */
+  renderTraining(target, coordinator = null, metrics = null, updates = [], events = [], startPending = false, actionMessage = "") {
     target.replaceChildren();
     target.append(sectionHeading(
       "HOSPITAL 03 · LOCAL OPERATIONS",
-      "Local Training",
-      "Run a timed frontend demonstration of the Hospital 03 training and model-update sequence.",
+      "Federated training status",
+      "The hospital client service trains on its local split and submits updates over mTLS; this portal displays coordinator-reported progress.",
     ));
 
-    const training = panel("Local training and server communication", "Demonstration sequence only.");
-    const disclaimer = element("div", "notice notice-amber");
-    append(disclaimer,
-      element("span", "notice-mark", "!"),
-      element("p", "", "This frontend demonstration does not execute model training, encrypt parameters, or open a secure connection. It does not submit a model update. The existing update API requires the Hospital 03 mTLS client identity and a genuine protected update; this browser demo has neither."),
-    );
-    training.body.append(disclaimer);
-
-    const actions = element("div", "workflow-actions");
-    const startButton = element("button", "button button-primary", "Start Local Training");
-    startButton.id = "start-local-training-button";
+    const progress = coordinator?.training_progress || {};
+    const active = Boolean(coordinator?.running);
+    const round = coordinator?.current_round ?? metrics?.round_id;
+    const trainingAction = panel("Start local training", "One click starts a shared round for all connected hospitals.");
+    const startButton = element("button", "button button-primary", active ? "Shared Round In Progress" : "Start Local Training & Send Update");
     startButton.type = "button";
-    startButton.disabled = !this.datasetLoaded || !this.records.length || this.trainingInProgress || this.transferInProgress;
-    startButton.addEventListener("click", () => this.startTraining());
-    const transferButton = element("button", "button", "Send Model Update to Central Server");
-    transferButton.id = "send-model-update-button";
-    transferButton.type = "button";
-    transferButton.disabled = !this.trainingComplete || this.transferInProgress || this.transferComplete;
-    transferButton.addEventListener("click", () => this.transferUpdate());
-    append(actions, startButton, transferButton);
-    training.body.append(actions);
+    startButton.dataset.action = "start-local-training";
+    startButton.disabled = startPending || active || !coordinator;
+    const actionStatus = element("p", "page-description", active
+      ? `Round ${round} is active. Connected hospital clients are training locally and submitting updates.`
+      : actionMessage || "All connected hospital clients will train on their local partitions and send updates to the coordinator.");
+    actionStatus.setAttribute("role", "status");
+    actionStatus.setAttribute("aria-live", "polite");
+    append(trainingAction.body, startButton, actionStatus);
+    target.append(trainingAction.wrapper);
 
-    const trainingProgress = this.progressPanel("training-progress", "training-message", "training-progress-value", "Hospital 03 frontend training demonstration progress");
-    trainingProgress.hidden = !this.trainingInProgress;
-    training.body.append(trainingProgress);
-    training.body.append(this.trainingResultPanel());
-    const transferProgress = this.progressPanel("transfer-progress", "transfer-message", "Hospital 03 frontend transfer demonstration progress");
-    transferProgress.hidden = !this.transferInProgress;
-    training.body.append(transferProgress);
-    training.body.append(this.transferResultPanel());
-    target.append(training.wrapper);
-    if (this.trainingInProgress) this.updateProgress("training", this.trainingProgress.message, this.trainingProgress.value);
-    if (this.transferInProgress) this.updateProgress("transfer", this.transferProgress.message, this.transferProgress.value);
-
-    const history = panel("Training and Transfer History", "Chronological local browser activity.");
-    history.body.append(element("div", "local-activity-list"));
-    history.body.lastElementChild.id = "training-activity";
-    this.renderActivity(history.body.lastElementChild);
-    target.append(history.wrapper);
-  }
-
-  /** Build an accessible hidden progress bar whose elements updateProgress addresses by the supplied IDs. */
-  progressPanel(id, messageId, progressId, label) {
-    const wrapper = element("div", "workflow-progress");
-    wrapper.id = id;
-    wrapper.hidden = true;
-    const line = element("div", "workflow-progress-heading");
-    const message = element("strong", "", "");
-    message.id = messageId;
-    const percent = element("span", "mono", "0%");
-    percent.id = progressId;
-    append(line, message, percent);
-    const track = element("div", "progress-track");
-    track.setAttribute("role", "progressbar");
-    track.setAttribute("aria-label", label);
-    track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", "0");
-    const fill = element("div", "progress-fill");
-    fill.id = `${id}-fill`;
-    track.append(fill);
-    append(wrapper, line, track);
-    return wrapper;
-  }
-
-  /** Create the local training completion summary, shown only after the timed demonstration finishes. */
-  trainingResultPanel() {
-    const result = panel("LOCAL TRAINING COMPLETED SUCCESSFULLY", "Frontend demonstration complete; no model was trained.");
-    result.wrapper.id = "training-result";
-    result.wrapper.hidden = !this.trainingComplete;
-    const fields = [
-      ["Hospital ID", "Hospital 03"],
-      ["Records used for training", this.trainingComplete ? String(this.trainingRecordCount) : "—"],
-      ["Local epochs", "3"],
-      ["Training status", "Demonstration complete"],
-      ["Model status", "Not trained"],
-    ];
-    const grid = this.resultGrid(fields);
-    grid.querySelectorAll(".workflow-result-item")[1].lastElementChild.id = "training-record-count";
-    result.body.append(grid);
-    return result.wrapper;
-  }
-
-  /** Create the transfer-demo summary with explicit non-delivery status for the training page. */
-  transferResultPanel() {
-    const result = panel(
-      "MODEL UPDATE TRANSFER DEMONSTRATION COMPLETE",
-      "Frontend sequence complete; no server confirmation was received.",
-    );
-    result.wrapper.id = "transfer-result";
-    result.wrapper.hidden = !this.transferComplete;
-    const notice = element("div", "notice notice-amber");
-    append(notice,
-      element("span", "notice-mark", "!"),
-      element("p", "", "No model update was transmitted. The central server was not contacted, so delivery and acknowledgement are unconfirmed."),
-    );
-    result.body.append(notice);
-    result.body.append(this.resultGrid([
-      ["Source", "Hospital 03"],
-      ["Destination", "Central Aggregation Server"],
-      ["Transfer status", "Demonstration complete"],
-      ["Server acknowledgement", "Not received"],
+    const roundPanel = panel("Coordinator round", "Live status from GET /training/status.");
+    roundPanel.body.append(definitionList([
+      ["Round status", active ? "Collecting hospital updates" : coordinator?.round_status || "Idle"],
+      ["Training job", coordinator?.training_job_id || "No active job"],
+      ["Current round", round ?? "Not started"],
+      ["Global model version", coordinator?.model_version === undefined ? "Not reported" : `v${coordinator.model_version}`],
+      ["Accepted updates", `${progress.submitted_updates ?? 0} / ${progress.required_updates ?? 0}`],
+      ["Round progress", `${progress.percent ?? 0}%`],
     ]));
-    return result.wrapper;
-  }
+    const progressNotice = element(`div`, `notice ${active ? "notice-amber" : "notice-slate"}`);
+    append(
+      progressNotice,
+      element("span", "notice-mark", active ? "…" : "i"),
+      element("p", "", active
+        ? "The coordinator is waiting for participating hospital clients to submit their local updates."
+        : "The coordinator requires all three connected hospitals before it starts a round."),
+    );
+    roundPanel.body.append(progressNotice);
+    target.append(roundPanel.wrapper);
 
-  /** Render label/value result tuples into a reusable grid for training and transfer summaries. */
-  resultGrid(rows) {
-    const grid = element("div", "workflow-result-grid");
-    rows.forEach(([label, value]) => {
-      const item = element("div", "workflow-result-item");
-      append(item, element("span", "", label), element("strong", "", value));
-      grid.append(item);
-    });
-    return grid;
-  }
+    const localEvaluation = metrics?.per_hospital?.hospital_03;
+    const centralEvaluation = metrics?.central;
+    const evaluationPanel = panel("Global model evaluation", "Each hospital evaluates the aggregated model using its own held-out test split.");
+    evaluationPanel.body.append(definitionList([
+      ["Hospital 03 accuracy", localEvaluation ? `${(localEvaluation.accuracy * 100).toFixed(2)}%` : "Awaiting first completed round"],
+      ["Hospital 03 loss", localEvaluation?.loss ?? "Not reported"],
+      ["Hospital 03 test rows", localEvaluation?.test_samples ?? "Not reported"],
+      ["Evaluated model", localEvaluation?.model_version ? `v${localEvaluation.model_version}` : "Not reported"],
+      ["Central weighted accuracy", centralEvaluation?.available ? `${(centralEvaluation.accuracy * 100).toFixed(2)}%` : "Awaiting all hospitals"],
+      ["Central test rows", centralEvaluation?.test_samples ?? "Not reported"],
+    ]));
+    target.append(evaluationPanel.wrapper);
 
-  /**
-   * Play configured training-demo steps and update progress/activity; no model training occurs.
-   * Button handlers call this and the rendered result remains local to the page.
-   */
-  async startTraining() {
-    if (!this.datasetLoaded || this.trainingInProgress || !this.records.length) return;
-    this.trainingInProgress = true;
-    this.trainingComplete = false;
-    this.trainingRecordCount = this.records.length;
-    this.transferInProgress = false;
-    this.transferComplete = false;
-    const startButton = document.getElementById("start-local-training-button");
-    const sendButton = document.getElementById("send-model-update-button");
-    const trainingResult = document.getElementById("training-result");
-    const transferResult = document.getElementById("transfer-result");
-    if (startButton) startButton.disabled = true;
-    if (sendButton) sendButton.disabled = true;
-    if (trainingResult) trainingResult.hidden = true;
-    if (transferResult) transferResult.hidden = true;
-    this.updateProgress("training", "", 0);
-    this.appendActivity("Training initialization", "Hospital 03 local training demonstration initialized.");
+    const latestUpdate = updates[0];
+    const updatePanel = panel("Latest Hospital 03 update", "Sanitized coordinator receipt; model vectors are not shown in the browser.");
+    updatePanel.body.append(definitionList(latestUpdate ? [
+      ["Update status", latestUpdate.status],
+      ["Round", latestUpdate.round_id],
+      ["Base model", latestUpdate.model_version === undefined ? "Not reported" : `v${latestUpdate.model_version}`],
+      ["Local samples", latestUpdate.num_samples ?? "Not reported"],
+      ["Digest status", latestUpdate.digest_status],
+      ["Receipt", latestUpdate.received_at],
+    ] : [
+      ["Update status", "No submission recorded yet"],
+      ["Next step", "Start a shared round from any connected hospital portal."],
+    ]));
+    target.append(updatePanel.wrapper);
 
-    for (let index = 0; index < TRAINING_STEPS.length; index += 1) {
-      const [message, activityTitle] = TRAINING_STEPS[index];
-      const progress = Math.round(((index + 1) / TRAINING_STEPS.length) * 100);
-      this.trainingProgress = { message, value: progress };
-      this.updateProgress("training", message, progress);
-      if (activityTitle) this.appendActivity(activityTitle, message);
-      await new Promise((resolve) => window.setTimeout(resolve, 750));
+    const activityPanel = panel("Coordinator activity", "Sourced events for Hospital 03 and coordinator round lifecycle.");
+    const relevantEvents = events.filter((event) => !event.client_id || event.client_id === "hospital_03");
+    if (relevantEvents.length) {
+      const list = element("div", "local-activity-list");
+      relevantEvents.slice(0, 10).forEach((event) => {
+        const item = element("article", "local-activity-item");
+        const heading = element("div", "local-activity-heading");
+        append(heading, element("strong", "", event.event_type), element("time", "mono", event.timestamp || "Time not reported"));
+        append(item, heading, element("p", "", [event.client_id, event.reason, event.update_hash].filter(Boolean).join(" · ") || event.event_type));
+        list.append(item);
+      });
+      activityPanel.body.append(list);
+    } else {
+      activityPanel.body.append(statePill("Waiting for coordinator events", "neutral"));
     }
-
-    this.trainingInProgress = false;
-    this.trainingComplete = true;
-    const progressPanel = document.getElementById("training-progress");
-    const resultPanel = document.getElementById("training-result");
-    const recordsCount = document.getElementById("training-record-count");
-    if (progressPanel) progressPanel.hidden = true;
-    if (resultPanel) resultPanel.hidden = false;
-    if (recordsCount) recordsCount.textContent = String(this.trainingRecordCount);
-    if (startButton) startButton.disabled = false;
-    if (sendButton) sendButton.disabled = true;
-    this.appendActivity("Training completion", "Training animation completed; no model was trained.");
+    target.append(activityPanel.wrapper);
   }
 
-  /**
-   * Play configured transfer-demo steps and report that no request was sent; called by the page's transfer button.
-   */
-  async transferUpdate() {
-    if (!this.trainingComplete || this.transferInProgress || this.transferComplete) return;
-    this.transferInProgress = true;
-    const sendButton = document.getElementById("send-model-update-button");
-    if (sendButton) sendButton.disabled = true;
-    this.updateProgress("transfer", "", 0);
-    this.appendActivity("Transfer initiation", "Secure communication demonstration started; no server connection was opened.");
-
-    for (let index = 0; index < TRANSFER_STEPS.length; index += 1) {
-      const message = TRANSFER_STEPS[index];
-      const progress = Math.round(((index + 1) / TRANSFER_STEPS.length) * 100);
-      this.transferProgress = { message, value: progress };
-      this.updateProgress("transfer", message, progress);
-      if (index === 3) this.appendActivity("Model update transfer", "The transfer step was shown in the frontend demonstration; no model update was transmitted.");
-      await new Promise((resolve) => window.setTimeout(resolve, 600));
-    }
-
-    this.transferInProgress = false;
-    this.transferComplete = true;
-    const progressPanel = document.getElementById("transfer-progress");
-    const resultPanel = document.getElementById("transfer-result");
-    if (progressPanel) progressPanel.hidden = true;
-    if (resultPanel) resultPanel.hidden = false;
-    this.appendActivity("Transfer demonstration completed", "No server acknowledgement was received because no request was sent.");
-  }
-
-  /** Update the progress message, percentage, fill width, and ARIA value for the requested workflow kind. */
-  updateProgress(kind, message, progress) {
-    const wrapper = document.getElementById(`${kind}-progress`);
-    if (!wrapper) return;
-    wrapper.hidden = false;
-    document.getElementById(`${kind}-message`).textContent = message;
-    document.getElementById(`${kind}-progress-value`).textContent = `${progress}%`;
-    document.getElementById(`${kind}-progress-fill`).style.width = `${progress}%`;
-    wrapper.querySelector('[role="progressbar"]').setAttribute("aria-valuenow", String(progress));
-  }
 }

@@ -143,6 +143,11 @@ def _evaluate(model: nn.Module, loader: torch.utils.data.DataLoader) -> tuple[fl
     return average_loss, accuracy
 
 
+def evaluate_model(model: nn.Module, loader: torch.utils.data.DataLoader) -> tuple[float, float]:
+    """Evaluate the current model on the supplied held-out local dataset."""
+    return _evaluate(model, loader)
+
+
 def train_local_model(model: nn.Module, train_loader: torch.utils.data.DataLoader, val_loader: torch.utils.data.DataLoader, epochs: int, learning_rate: float) -> TrainingResult:
     """Optimize model parameters locally and evaluate the final model.
 

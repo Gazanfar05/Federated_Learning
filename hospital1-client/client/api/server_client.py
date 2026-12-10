@@ -7,6 +7,7 @@ from urllib.parse import urljoin
 import requests
 
 from client.config import CA_CERT, CLIENT_CERT, CLIENT_ID, CLIENT_KEY, SERVER_URL
+from client.communication.protocol import build_auth_payload
 from client.security.validation import ensure_no_patient_data
 
 
@@ -96,6 +97,42 @@ class ServerClient:
             raise ValueError("Patient data detected in outbound update payload")
         try:
             resp = self.session.post(urljoin(self.server_url, "training/update"), json=payload, timeout=20)
+            resp.raise_for_status()
+            return {"ok": True, "data": resp.json()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def heartbeat(self, round_id: int = 0, status: str = "connected"):
+        """Refresh this hospital's coordinator connection status over mTLS.
+
+        ``round_id`` remains accepted for caller compatibility; the coordinator
+        determines the active round and does not accept this field in heartbeat bodies.
+        """
+        payload = build_auth_payload(
+            client_id=self.client_id,
+            status=status,
+        )
+        try:
+            resp = self.session.post(
+                urljoin(self.server_url, "auth/heartbeat"),
+                json=payload,
+                timeout=10,
+            )
+            resp.raise_for_status()
+            return {"ok": True, "data": resp.json()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def submit_evaluation(self, payload: dict):
+        """Submit local aggregate test metrics for a downloaded global model."""
+        if not ensure_no_patient_data(payload):
+            raise ValueError("Patient data detected in outbound evaluation payload")
+        try:
+            resp = self.session.post(
+                urljoin(self.server_url, "training/evaluation"),
+                json=payload,
+                timeout=20,
+            )
             resp.raise_for_status()
             return {"ok": True, "data": resp.json()}
         except Exception as exc:

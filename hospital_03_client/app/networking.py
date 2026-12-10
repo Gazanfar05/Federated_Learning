@@ -134,6 +134,10 @@ class HospitalAPI:
         """Submit the prepared round payload and return coordinator acceptance/error data to the client."""
         return self._request("POST", "/training/update", json_payload=payload)
 
+    def submit_evaluation(self, payload: dict[str, Any]) -> APIResponse:
+        """Submit locally measured test metrics for the downloaded global model."""
+        return self._request("POST", "/training/evaluation", json_payload=payload)
+
     def complete_round(self, round_id: int) -> APIResponse:
         """Request round completion for this client; callers may use this endpoint after submission."""
         return self._request("POST", "/training/complete", json_payload={"client_id": self.client_id, "round_id": round_id})

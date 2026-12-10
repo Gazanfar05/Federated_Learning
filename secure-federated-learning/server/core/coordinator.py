@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,13 +50,20 @@ class FederatedCoordinator:
         )
         self.synced_clients = []
         self.anomaly_log: list[dict] = []
+        self.evaluations: dict[int, dict[str, dict]] = {}
+        self.update_reviews: dict[str, list[dict]] = {}
+        self.audit_events: list[dict] = []
         self._bootstrap_known_clients()
         self._recover_checkpoint_if_present()
 
     def _bootstrap_known_clients(self) -> None:
-        """Register configured hospital IDs before the API accepts requests."""
+        """Load trusted IDs without claiming hospital processes are connected."""
         for client_id in ("hospital_01", "hospital_02", "hospital_03"):
             self.client_manager.register_client(client_id, client_id)
+            record = self.client_manager.registry.get(client_id)
+            if record is not None:
+                record.status = "REGISTERED"
+                record.connection_status = "DISCONNECTED"
 
     def _model_vector(self) -> np.ndarray:
         """Flatten the current model parameters in sorted state-dict key order.
@@ -66,6 +75,24 @@ class FederatedCoordinator:
         for key in sorted(self.model.state_dict()):
             flat.append(self.model.state_dict()[key].detach().cpu().numpy().ravel())
         return np.concatenate(flat) if flat else np.array([], dtype=np.float32)
+
+    def _model_digest(self) -> str:
+        """Return a content digest for the current float32 global model vector."""
+        vector = np.asarray(self._model_vector(), dtype="<f4")
+        return "sha256:" + hashlib.sha256(vector.tobytes(order="C")).hexdigest()
+
+    def _record_event(self, event_type: str, **details: object) -> None:
+        """Append a bounded, sourced coordinator event for portal audit views."""
+        self.audit_events.append(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "event_type": event_type,
+                "round_id": self.state.current_round,
+                "model_version": self.model_version,
+                **details,
+            }
+        )
+        del self.audit_events[:-500]
 
     def _vector_to_state_dict(self, vector: np.ndarray) -> dict[str, torch.Tensor]:
         """Reshape a client vector to the current model's ordered tensor layout.
@@ -132,22 +159,53 @@ class FederatedCoordinator:
             )
         return rows
 
-    def start_round(self) -> dict:
+    def start_round(self, require_all_clients: bool = False) -> dict:
         """Advance the round, activate it, and mark registered clients training.
 
         Called by the admin route; the returned round/quorum fields go back to
         the dashboard or administrator.
         """
+        expected_clients = []
+        if require_all_clients:
+            now = datetime.now(timezone.utc)
+            timeout = self.settings.client_heartbeat_timeout_seconds
+            connected = {
+                record.client_id
+                for record in self.client_manager.list_clients()
+                if record.connection_status == "CONNECTED"
+                and (
+                    now
+                    - datetime.fromisoformat(record.last_seen.replace("Z", "+00:00"))
+                ).total_seconds()
+                <= timeout
+            }
+            expected_clients = ["hospital_01", "hospital_02", "hospital_03"]
+            missing = sorted(set(expected_clients) - connected)
+            if missing:
+                raise ValueError(
+                    "All three hospital clients must be connected before training; "
+                    f"not connected: {', '.join(missing)}."
+                )
+
         self.state.current_round += 1
-        self.round_manager.start_round(self.state.current_round)
+        round_state = self.round_manager.start_round(self.state.current_round)
+        round_state.metadata["expected_clients"] = expected_clients
+        training_job_id = f"round-{self.state.current_round}-{uuid.uuid4().hex[:8]}"
+        round_state.metadata["training_job_id"] = training_job_id
         self.state.running = True
         for record in self.client_manager.list_clients():
             record.current_round = self.state.current_round
             record.status = "TRAINING"
-            record.connection_status = "CONNECTED"
+        self._record_event(
+            "round_started",
+            training_job_id=training_job_id,
+            expected_clients=expected_clients or None,
+        )
         return {
             "status": "started",
             "round_id": self.state.current_round,
+            "training_job_id": training_job_id,
+            "expected_clients": expected_clients or None,
             "min_clients": self.settings.min_clients,
             "max_clients": self.settings.max_clients,
         }
@@ -160,11 +218,20 @@ class FederatedCoordinator:
         """
         if not self.client_manager.authenticator.validate_client_id(client_id):
             raise ValueError(f"Unknown client {client_id}.")
+        round_state = self.round_manager.rounds.get(round_id)
+        if (
+            round_id != self.state.current_round
+            or not self.state.running
+            or round_state is None
+            or round_state.status != "ACTIVE"
+        ):
+            raise ValueError("The requested training round is not active.")
         self.round_manager.join_round(client_id, round_id)
         record = self.client_manager.registry.get(client_id)
         if record:
             record.current_round = round_id
             record.status = "TRAINING"
+        self._record_event("client_joined", client_id=client_id)
         return {"client_id": client_id, "round_id": round_id, "status": "joined"}
 
     def get_model_snapshot(self, client_id: str) -> dict:
@@ -182,7 +249,7 @@ class FederatedCoordinator:
             "architecture": "DiabetesMLP(input_dim=8, hidden_dim=16)",
             "parameter_count": sum(p.numel() for p in self.model.parameters()),
             "model_vector": self._model_vector().tolist(),
-            "update_hash": "sha256:global_model_v" + str(self.model_version),
+            "update_hash": self._model_digest(),
         }
 
     def submit_update(self, update_payload: dict) -> dict:
@@ -198,6 +265,11 @@ class FederatedCoordinator:
 
         def reject(reason: str) -> dict:
             """Format a rejection reason for the enclosing update endpoint."""
+            self._record_update_review(
+                update_payload,
+                status="REJECTED",
+                reason=reason,
+            )
             return {
                 "accepted": False,
                 "status": "REJECTED",
@@ -312,12 +384,167 @@ class FederatedCoordinator:
         )
         self.round_store.add_submission(round_id, submission)
         self.round_manager.mark_submission(client_id, round_id)
+        self._record_update_review(
+            update_payload,
+            status="ACCEPTED",
+            reason="Update accepted for federated aggregation.",
+            anomaly_score=anomaly_score,
+        )
+        self._record_event(
+            "update_accepted",
+            client_id=client_id,
+            training_job_id=round_state.metadata.get("training_job_id"),
+            update_hash=submission.update_hash,
+            num_samples=num_samples,
+        )
 
-        return {
+        response = {
             "accepted": True,
             "status": "ACCEPTED",
             "client_id": client_id,
             "anomaly_score": anomaly_score,
+        }
+        expected_clients = set(round_state.metadata.get("expected_clients", []))
+        submitted_clients = {
+            item.client_id
+            for item in self.round_store.get(round_id).submissions
+        }
+        if expected_clients and expected_clients.issubset(submitted_clients):
+            response["round_completion"] = self.complete_round(client_id, round_id)
+        return response
+
+    def _record_update_review(
+        self,
+        payload: dict,
+        *,
+        status: str,
+        reason: str,
+        anomaly_score: float | None = None,
+    ) -> None:
+        """Store browser-safe update metadata without retaining or returning vectors."""
+        client_id = str(payload.get("client_id", "unknown"))
+        received_at = datetime.now(timezone.utc).isoformat()
+        reviews = self.update_reviews.setdefault(client_id, [])
+        review = {
+            "update_id": f"{payload.get('round_id', 'unknown')}:{client_id}:{len(reviews) + 1}",
+            "client_id": client_id,
+            "round_id": payload.get("round_id"),
+            "model_version": payload.get("model_version"),
+            "training_job_id": self.round_manager.rounds.get(
+                int(payload.get("round_id", 0) or 0)
+            ).metadata.get("training_job_id")
+            if self.round_manager.rounds.get(int(payload.get("round_id", 0) or 0))
+            else None,
+            "update_hash": payload.get("update_hash"),
+            "digest_status": "Client-submitted; not independently verified",
+            "num_samples": payload.get("num_samples"),
+            "status": status,
+            "reason": reason,
+            "anomaly_score": anomaly_score,
+            "artifact_status": (
+                "Retained in coordinator memory for aggregation"
+                if status == "ACCEPTED"
+                else "Rejected before aggregation"
+            ),
+            "received_at": received_at,
+        }
+        reviews.append(review)
+        del reviews[:-100]
+
+    def record_evaluation(self, evaluation: dict) -> dict:
+        """Store one hospital's metrics for the downloaded global model."""
+        client_id = evaluation["client_id"]
+        round_id = int(evaluation["round_id"])
+        model_version = int(evaluation["model_version"])
+        round_state = self.round_manager.rounds.get(round_id)
+        if not self.client_manager.authenticator.validate_client_id(client_id):
+            return {"accepted": False, "reason": "Unknown client identity."}
+        if model_version != self.model_version:
+            return {"accepted": False, "reason": "Evaluation uses a stale model version."}
+        if (
+            round_state is None
+            or round_state.status != "COMPLETED"
+            or client_id not in round_state.submitted_clients
+        ):
+            return {"accepted": False, "reason": "Client has not completed this model round."}
+
+        per_hospital = self.evaluations.setdefault(model_version, {})
+        result = {
+            "client_id": client_id,
+            "round_id": round_id,
+            "model_version": model_version,
+            "test_samples": int(evaluation["test_samples"]),
+            "accuracy": float(evaluation["accuracy"]),
+            "loss": float(evaluation["loss"]),
+            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        previous = per_hospital.get(client_id)
+        if previous is not None:
+            same_metrics = all(
+                previous[key] == result[key]
+                for key in ("round_id", "model_version", "test_samples", "accuracy", "loss")
+            )
+            if not same_metrics:
+                return {
+                    "accepted": False,
+                    "reason": "A different evaluation was already recorded for this model.",
+                }
+            result = previous
+        else:
+            per_hospital[client_id] = result
+            self._record_event(
+                "global_model_evaluated",
+                client_id=client_id,
+                accuracy=result["accuracy"],
+                test_samples=result["test_samples"],
+            )
+
+        expected_clients = round_state.metadata.get("expected_clients") or [
+            "hospital_01",
+            "hospital_02",
+            "hospital_03",
+        ]
+        completed_evaluations = [
+            per_hospital[expected_id]
+            for expected_id in expected_clients
+            if expected_id in per_hospital
+        ]
+        sample_count = sum(item["test_samples"] for item in completed_evaluations)
+        all_evaluated = len(completed_evaluations) == len(expected_clients)
+        central_accuracy = (
+            sum(item["test_samples"] * item["accuracy"] for item in completed_evaluations)
+            / sample_count
+            if sample_count
+            else None
+        )
+        central_loss = (
+            sum(item["test_samples"] * item["loss"] for item in completed_evaluations)
+            / sample_count
+            if sample_count
+            else None
+        )
+        self.metrics_store.set(
+            round_id,
+            accuracy=central_accuracy if all_evaluated else None,
+            loss=central_loss if all_evaluated else None,
+            extra={
+                "model_version": model_version,
+                "available": all_evaluated,
+                "reason": None if all_evaluated else "Waiting for all hospitals to evaluate the global model.",
+                "per_hospital": dict(per_hospital),
+                "central": {
+                    "available": all_evaluated,
+                    "accuracy": central_accuracy if all_evaluated else None,
+                    "loss": central_loss if all_evaluated else None,
+                    "test_samples": sample_count,
+                    "method": "test-sample-weighted mean of hospital-local global-model evaluations",
+                },
+            },
+        )
+        return {
+            "accepted": True,
+            "model_version": model_version,
+            "central_metrics_available": all_evaluated,
         }
 
     def complete_round(self, client_id: str, round_id: int) -> dict:
@@ -417,6 +644,7 @@ class FederatedCoordinator:
                 "model_version": self.model_version,
                 "client_participation": accepted_clients,
                 "metrics": metrics,
+                "model_digest": self._model_digest(),
                 "privacy_state": self.privacy_accountant.current_metrics(),
                 "config": {
                     "num_rounds": self.settings.num_rounds,
@@ -429,6 +657,11 @@ class FederatedCoordinator:
 
         self.round_manager.complete_round(round_id)
         self.state.running = False
+        self._record_event(
+            "round_completed",
+            accepted_clients=accepted_clients,
+            model_digest=self._model_digest(),
+        )
 
         return {
             "status": "completed",
@@ -441,12 +674,78 @@ class FederatedCoordinator:
 
     def get_training_status(self) -> dict:
         """Return the coordinator's current lifecycle fields for the status API."""
+        round_state = self.round_manager.rounds.get(self.state.current_round)
+        model_digest = self._model_digest()
+        checkpoint_metadata = self.checkpoint_manager.get_checkpoint_metadata(
+            self.state.current_round
+        )
+        checkpoint_saved = bool(
+            checkpoint_metadata
+            and int(checkpoint_metadata.get("round_id", -1)) == self.state.current_round
+            and int(checkpoint_metadata.get("model_version", -1)) == self.model_version
+            and (
+                not checkpoint_metadata.get("model_digest")
+                or checkpoint_metadata["model_digest"] == model_digest
+            )
+        )
+        checkpoint_participants = (
+            checkpoint_metadata.get("client_participation", [])
+            if checkpoint_saved and checkpoint_metadata
+            else []
+        )
+        expected_clients = (
+            round_state.metadata.get("expected_clients")
+            if round_state
+            else None
+        ) or []
+        required_updates = (
+            len(expected_clients)
+            or len(checkpoint_participants)
+            or self.settings.min_clients
+        )
+        submitted_clients = (
+            list(round_state.submitted_clients)
+            if round_state
+            else list(checkpoint_participants)
+        )
+        participants = (
+            list(round_state.participants)
+            if round_state
+            else list(checkpoint_participants)
+        )
+        submitted_count = len(submitted_clients)
+        training_progress = {
+            "submitted_updates": submitted_count,
+            "required_updates": required_updates,
+            "percent": min(100, int(submitted_count / required_updates * 100))
+            if required_updates
+            else 0,
+            "participants": participants,
+            "submitted_clients": submitted_clients,
+        }
+        if round_state is not None:
+            round_status = round_state.status
+        else:
+            round_status = "COMPLETED" if checkpoint_saved else "INIT"
         return {
             "status": "online",
             "current_round": self.state.current_round,
             "model_version": self.model_version,
+            "architecture": "DiabetesMLP(input_dim=8, hidden_dim=16)",
+            "parameter_count": sum(p.numel() for p in self.model.parameters()),
+            "model_digest": model_digest,
             "clients_connected": len(self.client_manager.list_clients()),
             "running": self.state.running,
+            "round_status": round_status,
+            "checkpoint_saved": checkpoint_saved,
+            "checkpoint_type": checkpoint_metadata.get("checkpoint_type")
+            if checkpoint_saved and checkpoint_metadata
+            else None,
+            "checkpoint_saved_at": checkpoint_metadata.get("saved_at")
+            if checkpoint_saved and checkpoint_metadata
+            else None,
+            "training_job_id": round_state.metadata.get("training_job_id") if round_state else None,
+            "training_progress": training_progress,
         }
 
     def monitoring_clients(self) -> list[dict]:
@@ -464,16 +763,77 @@ class FederatedCoordinator:
         }
 
     def monitoring_metrics(self) -> dict:
-        """Return latest metrics, or neutral defaults when none were recorded."""
+        """Return sourced hospital evaluations and their weighted aggregate."""
         latest_metrics = self.metrics_store.latest()
+        history = [
+            {
+                "round_id": record.round_id,
+                "model_version": record.extra.get("model_version"),
+                "available": record.extra.get("available", False),
+                "accuracy": record.accuracy,
+                "loss": record.loss,
+                "per_hospital": record.extra.get("per_hospital", {}),
+                "central": record.extra.get(
+                    "central",
+                    {"available": False, "accuracy": None, "test_samples": 0},
+                ),
+            }
+            for record in self.metrics_store.list()
+        ]
         if latest_metrics is None:
-            return {"round_id": self.state.current_round, "loss": 0.0, "accuracy": 0.0, "f1_score": 0.0}
+            return {
+                "round_id": self.state.current_round,
+                "model_version": self.model_version,
+                "available": False,
+                "reason": "No hospitals have evaluated the current global model.",
+                "per_hospital": {},
+                "central": {"available": False, "accuracy": None, "test_samples": 0},
+                "accuracy": None,
+                "loss": None,
+                "f1_score": None,
+                "history": history,
+            }
+        extra = latest_metrics.extra
         return {
             "round_id": latest_metrics.round_id,
+            "model_version": extra.get("model_version", self.model_version),
+            "available": extra.get("available", False),
+            "reason": extra.get("reason"),
+            "per_hospital": extra.get("per_hospital", {}),
+            "central": extra.get(
+                "central",
+                {"available": False, "accuracy": None, "test_samples": 0},
+            ),
             "loss": latest_metrics.loss,
             "accuracy": latest_metrics.accuracy,
-            "f1_score": latest_metrics.f1_score,
+            "f1_score": None,
+            "history": history,
         }
+
+    def monitoring_events(self, client_id: str | None = None) -> list[dict]:
+        """Return recent coordinator events, optionally limited to one hospital."""
+        events = self.audit_events
+        if client_id:
+            events = [
+                event
+                for event in events
+                if event.get("client_id") in {None, client_id}
+            ]
+        return list(reversed(events[-100:]))
+
+    def monitoring_updates(self, client_id: str | None = None) -> list[dict]:
+        """Return update review metadata, never model vectors or patient rows."""
+        if client_id:
+            return list(reversed(self.update_reviews.get(client_id, [])))
+        return sorted(
+            (
+                review
+                for reviews in self.update_reviews.values()
+                for review in reviews
+            ),
+            key=lambda review: review["received_at"],
+            reverse=True,
+        )[:100]
 
     def monitoring_privacy(self) -> dict:
         """Expose current accountant metrics to the monitoring route."""
@@ -482,6 +842,57 @@ class FederatedCoordinator:
     def monitoring_anomalies(self) -> list[dict]:
         """Return the coordinator's accumulated anomaly decisions."""
         return self.anomaly_log
+
+    def save_global_model_checkpoint(self) -> dict:
+        """Persist the current stable global model and return its checkpoint details."""
+        if self.state.running:
+            raise ValueError("Cannot save a checkpoint while a training round is active.")
+        if self.model_version <= 1 or self.state.current_round <= 0:
+            raise ValueError("No aggregated global model is available to checkpoint.")
+
+        round_id = self.state.current_round
+        round_state = self.round_manager.rounds.get(round_id)
+        if round_state is not None and round_state.status != "COMPLETED":
+            raise ValueError("A global-model checkpoint can only be saved after round completion.")
+
+        saved_at = datetime.now(timezone.utc).isoformat()
+        model_digest = self._model_digest()
+        metadata = {
+            "model_version": self.model_version,
+            "checkpoint_type": "manual",
+            "model_digest": model_digest,
+            "saved_at": saved_at,
+        }
+        if round_state is not None and round_state.submitted_clients:
+            metadata["client_participation"] = list(round_state.submitted_clients)
+
+        metrics = self.metrics_store.get(round_id)
+        if metrics is not None:
+            metadata["metrics"] = {
+                "loss": metrics.loss,
+                "accuracy": metrics.accuracy,
+                "f1_score": metrics.f1_score,
+                **metrics.extra,
+            }
+
+        checkpoint_dir = self.checkpoint_manager.save_checkpoint(
+            round_id,
+            self.model,
+            metadata,
+        )
+        self._record_event(
+            "global_checkpoint_saved",
+            checkpoint_dir=str(checkpoint_dir),
+            model_digest=model_digest,
+        )
+        return {
+            "status": "saved",
+            "round_id": round_id,
+            "model_version": self.model_version,
+            "checkpoint_dir": str(checkpoint_dir),
+            "model_digest": model_digest,
+            "saved_at": saved_at,
+        }
 
     def recover_latest_checkpoint(self) -> dict:
         """Load the newest checkpoint and restore model/version/round in memory.

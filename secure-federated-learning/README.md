@@ -11,7 +11,7 @@ The system has four machines:
 - Laptop 3: Hospital 2 client
 - Laptop 4: Hospital 3 client
 
-The central server coordinates training rounds and receives only protected model updates. Hospital laptops train locally on private data and send metadata plus aggregated protected updates. The server does not receive raw patient records, features, labels, or local datasets.
+The central server coordinates training rounds and receives model updates from authenticated hospital clients. Hospital clients train locally on their own partitions. The loopback classroom UI also supports transient predictions by sending eight explicitly entered feature values to the coordinator; those values are not persisted, and this feature must use synthetic demo data only.
 
 ## Architecture
 
@@ -122,6 +122,38 @@ Leave the dashboard in Simulator mode for the reliable presentation flow. To
 exercise the API, open Config, use port `8000`, choose `HTTP (Presentation demo)`,
 click `Ping Server`, then select Live Server. This mode is for a local demo only;
 use the HTTPS/mTLS setup below for real data.
+
+### Connect and control the three local hospital portals
+
+For portals and clients running on this same machine, start both local listeners
+from `secure-federated-learning/`:
+
+```bash
+SERVER_HOST=127.0.0.1 SERVER_PORT=8443 CLIENT_TLS_PORT=8444 LOCAL_DEMO_ADMIN_ENABLED=true python3 run_server.py
+```
+
+The three portal configurations point to `http://localhost:8443`. The server
+allows browser reads only from the local portal origins on ports 8080, 3002, and
+4173; override `CORS_ALLOWED_ORIGINS` with an exact comma-separated origin list
+if those ports change. The dashboard/control API is loopback-only HTTP on port
+8443; hospital clients connect to the separate HTTPS/mTLS API on port 8444.
+Start all three hospital client workers before selecting **Start Global
+Training** in the central dashboard or **Start Local Training & Send Update**
+in any hospital portal. Each control starts the same shared round, and all
+three workers train locally and submit updates. Each patient database also has
+a **New Patient Diabetes Check** form that returns a positive/negative result
+from the latest aggregated model. It sends feature values to the coordinator
+for inference but does not store them. The demo uses synthetic data and is not
+for real patient data or networked hospitals; prediction output is not medical
+advice.
+
+The central dashboard's Live Server panel also offers **Save Global Model
+Checkpoint** for the current stable aggregated model. Aggregation already
+creates a round checkpoint automatically; the manual action refreshes that
+round's saved weights and metadata without starting another training round.
+In Live Server mode, the lifecycle pipeline follows coordinator round progress
+and turns all seven stages green once the three-hospital round is complete and
+a checkpoint matching the current global model is confirmed.
 
 ## Virtual environment
 

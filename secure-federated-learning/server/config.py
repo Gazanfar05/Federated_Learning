@@ -22,6 +22,16 @@ class Settings:
 
     server_host: str = os.getenv("SERVER_HOST", "0.0.0.0")
     server_port: int = int(os.getenv("SERVER_PORT", "8443"))
+    client_tls_port: int = int(os.getenv("CLIENT_TLS_PORT", "8444"))
+    cors_allowed_origins: tuple[str, ...] = tuple(
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ALLOWED_ORIGINS",
+            "http://localhost:8080,http://localhost:3002,http://localhost:4173,http://localhost:8443,"
+            "http://127.0.0.1:8080,http://127.0.0.1:3002,http://127.0.0.1:4173,http://127.0.0.1:8443",
+        ).split(",")
+        if origin.strip()
+    )
     num_rounds: int = int(os.getenv("NUM_ROUNDS", "5"))
     min_clients: int = int(os.getenv("MIN_CLIENTS", "2"))
     max_clients: int = int(os.getenv("MAX_CLIENTS", "3"))
@@ -33,6 +43,12 @@ class Settings:
     checkpoint_dir: Path = Path(os.getenv("CHECKPOINT_DIR", str(BASE_DIR / "checkpoints")))
     log_dir: Path = Path(os.getenv("LOG_DIR", str(BASE_DIR / "logs")))
     tls_enabled: bool = os.getenv("TLS_ENABLED", "true").lower() == "true"
+    local_demo_admin_enabled: bool = (
+        os.getenv("LOCAL_DEMO_ADMIN_ENABLED", "false").lower() == "true"
+    )
+    client_heartbeat_timeout_seconds: int = int(
+        os.getenv("CLIENT_HEARTBEAT_TIMEOUT_SECONDS", "30")
+    )
     tls_cert_file: str = os.getenv("TLS_CERT_FILE", str(BASE_DIR / "certificates" / "server.crt"))
     tls_key_file: str = os.getenv("TLS_KEY_FILE", str(BASE_DIR / "certificates" / "server.key"))
     tls_ca_file: str = os.getenv("TLS_CA_FILE", str(BASE_DIR / "certificates" / "ca.crt"))

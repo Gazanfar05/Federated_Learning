@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import ipaddress
+from urllib.parse import urlparse
+
 from fastapi import HTTPException, Request
 
+from server.config import settings
 from server.security.identity import CertificateIdentityResolver
 
 
@@ -66,4 +70,31 @@ def require_matching_hospital(
         raise HTTPException(
             status_code=403,
             detail="Client identity does not match the TLS certificate.",
+        )
+
+
+def require_local_demo_admin(request: Request) -> None:
+    """Allow configured loopback dashboards and hospital portals to start demo rounds."""
+    if not settings.local_demo_admin_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Local demo controls are disabled by server configuration.",
+        )
+
+    peer = request.client.host if request.client else ""
+    try:
+        if not ipaddress.ip_address(peer).is_loopback:
+            raise HTTPException(status_code=403, detail="Local demo control is loopback-only.")
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="Local demo control is loopback-only.") from exc
+
+    origin = urlparse(request.headers.get("origin", ""))
+    if (
+        origin.scheme != "http"
+        or origin.hostname not in {"localhost", "127.0.0.1"}
+        or f"{origin.scheme}://{origin.netloc}" not in settings.cors_allowed_origins
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Local demo control requires a configured loopback dashboard origin.",
         )

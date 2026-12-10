@@ -20,6 +20,10 @@ class Hospital03Handler(SimpleHTTPRequestHandler):
             return str(DATASET_PATH)
         return super().translate_path(path)
 
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
 
 def main() -> None:
     """Serve the frontend directory on the selected local host/port, including its dataset route."""

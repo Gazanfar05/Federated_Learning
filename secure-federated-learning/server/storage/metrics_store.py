@@ -41,3 +41,7 @@ class MetricsStore:
         if not self._metrics:
             return None
         return self._metrics[max(self._metrics)]
+
+    def list(self) -> list[MetricRecord]:
+        """Return all stored round metrics ordered by round ID."""
+        return [self._metrics[key] for key in sorted(self._metrics)]

@@ -38,13 +38,73 @@ async function getJson(path) {
   }
 }
 
+/** POST JSON to the local demo coordinator and surface its structured errors. */
+async function postJson(path, body) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${getApiBaseUrl()}${path}`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      credentials: "omit",
+      cache: "no-store",
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.detail || `Request failed with HTTP ${response.status}.`);
+    return payload;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error(`Request timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds.`);
+    }
+    if (error instanceof TypeError) {
+      throw new Error("The API could not be reached. Check the URL, server, and browser CORS settings.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 /** Request coordinator health; refreshData stores the response for connectivity panels. */
 export function fetchHealth() {
   return getJson("/health");
 }
 
-/** Request metadata for the fixed Hospital 03 identity; refreshData stores it for integrity views. */
+/** Request public coordinator round activity; this does not authenticate a hospital client. */
+export function fetchTrainingStatus() {
+  return getJson("/training/status");
+}
+
+/** Request public coordinator model metadata; weights remain on the authenticated mTLS route. */
 export function fetchModelMetadata() {
+  return fetchTrainingStatus();
+}
+
+/** Request locally measured hospital/global evaluation aggregates. */
+export function fetchMonitoringMetrics() {
+  return getJson("/monitoring/metrics");
+}
+
+/** Request sanitized update review records for the fixed hospital identity. */
+export function fetchUpdateReviews() {
   const params = new URLSearchParams({ client_id: HOSPITAL_ID });
-  return getJson(`/model/current?${params.toString()}`);
+  return getJson(`/monitoring/updates?${params.toString()}`);
+}
+
+/** Request coordinator-sourced activity for the fixed hospital identity. */
+export function fetchMonitoringEvents() {
+  const params = new URLSearchParams({ client_id: HOSPITAL_ID });
+  return getJson(`/monitoring/events?${params.toString()}`);
+}
+
+/** Start an all-hospital coordinator round from the loopback portal. */
+export function startLocalTrainingRound() {
+  return postJson("/training/local/start-round", {});
+}
+
+/** Request transient prediction using only the supplied synthetic feature values. */
+export function predictDiabetes(features) {
+  return postJson("/training/predict", features);
 }

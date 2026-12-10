@@ -19,4 +19,5 @@ class ClientHeartbeat(BaseModel):
 
     client_id: str = Field(..., pattern=r"^hospital_\d{2}$")
     certificate_identity: str = Field(default="")
+    round_id: int | None = None
     status: str = Field(default="CONNECTED")

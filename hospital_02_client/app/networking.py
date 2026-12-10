@@ -168,6 +168,10 @@ class HospitalAPI:
         """Submit the prepared local model update to POST /training/update."""
         return self._request("POST", "/training/update", json_payload=payload)
 
+    def submit_evaluation(self, payload: dict[str, Any]) -> APIResponse:
+        """Report aggregate test metrics measured locally on the global model."""
+        return self._request("POST", "/training/evaluation", json_payload=payload)
+
     def complete_round(self, round_id: int) -> APIResponse:
         """Notify the server that this client completed the specified round."""
         return self._request("POST", "/training/complete", json_payload={"client_id": self.client_id, "round_id": round_id})

@@ -15,24 +15,7 @@ const PATIENT_HEADERS = [
   { key: "outcome", header: "Outcome", min: 0, max: 1, integer: true }
 ];
 
-// These messages drive the timed demo sequence; they do not represent real training or transfer.
-const TRAINING_STEPS = [
-  "Initializing Hospital 02 local environment...",
-  "Loading Hospital 02 patient dataset...",
-  "Preparing training batches...",
-  "Training local Diabetes Prediction Model...",
-  "Updating local model weights..."
-];
-
-const TRANSFER_STEPS = [
-  "Establishing secure connection...",
-  "Preparing local model parameters...",
-  "Encrypting model update...",
-  "Sending update to central aggregation server...",
-  "Receiving server acknowledgement..."
-];
-
-/** Browser-only patient table and demonstration controls for the local Hospital 02 page. */
+/** Browser-only Hospital 02 patient table and record-entry controls. */
 export class LocalDashboard {
   /**
    * @returns {LocalDashboard} A fresh browser-local state holder with no loaded records.
@@ -41,12 +24,9 @@ export class LocalDashboard {
   constructor() {
     this.records = [];
     this.addedRecords = [];
+    this.sourceRecordCount = null;
+    this.datasetError = null;
     this.datasetLoaded = false;
-    this.trainingInProgress = false;
-    this.trainingComplete = false;
-    this.trainingRecordsUsed = 0;
-    this.transferInProgress = false;
-    this.transferComplete = false;
     this.activityEvents = [];
   }
 
@@ -54,7 +34,7 @@ export class LocalDashboard {
    * Bind page controls, render initial state, and begin loading the local CSV dataset.
    * @returns {void} Attaches event handlers to the frontend DOM, then calls loadDataset.
    */
-  init() {
+  async init() {
     document.getElementById("addPatientBtn")?.addEventListener("click", () => {
       document.getElementById("patientFormError").hidden = true;
       document.getElementById("patientDialog").showModal();
@@ -66,11 +46,60 @@ export class LocalDashboard {
       document.getElementById("patientForm").reset();
       document.getElementById("patientFormError").hidden = true;
     });
-    document.getElementById("startTrainingBtn")?.addEventListener("click", () => this.startTraining());
-    document.getElementById("sendUpdateBtn")?.addEventListener("click", () => this.sendModelUpdate());
     this.renderActivityLog();
     this.renderButtons();
-    this.loadDataset();
+    await this.loadDataset();
+  }
+
+  getDatasetSummary() {
+    return {
+      ready: this.datasetLoaded,
+      sampleCount: this.sourceRecordCount,
+      featureCount: PATIENT_HEADERS.length - 1,
+      error: this.datasetError,
+    };
+  }
+
+  getQualitySummary() {
+    if (!this.datasetLoaded) {
+      return { ready: false, error: this.datasetError };
+    }
+
+    const missingValueCount = this.records.reduce((count, record) =>
+      count + PATIENT_HEADERS.filter((field) =>
+        record[field.key] === null || record[field.key] === undefined || record[field.key] === "").length, 0);
+    const invalidRows = this.records.filter((record) => !this.isValidPatient(record)).length;
+    const classCounts = this.records.reduce((counts, record) => {
+      const label = String(record.outcome);
+      counts[label] = (counts[label] || 0) + 1;
+      return counts;
+    }, {});
+    const featureQuality = PATIENT_HEADERS.map((field) => {
+      const validCount = this.records.filter((record) => {
+        const value = record[field.key];
+        return typeof value === "number" &&
+          Number.isFinite(value) &&
+          value >= field.min &&
+          value <= field.max &&
+          (!field.integer || Number.isInteger(value));
+      }).length;
+
+      return {
+        name: field.header,
+        validPercent: this.records.length ? (validCount / this.records.length) * 100 : 0,
+      };
+    });
+
+    return {
+      ready: true,
+      sampleCount: this.sourceRecordCount,
+      rowCount: this.records.length,
+      featureCount: PATIENT_HEADERS.length - 1,
+      missingValueCount,
+      invalidRows,
+      classCounts,
+      featureQuality,
+    };
   }
 
   /**
@@ -120,10 +149,15 @@ export class LocalDashboard {
 
       this.records = localRecords.concat(savedRecords);
       this.addedRecords = savedRecords;
+      this.sourceRecordCount = localRecords.length;
+      this.datasetError = null;
       this.datasetLoaded = true;
       this.renderPatientTable();
       this.renderButtons();
     } catch (error) {
+      this.datasetLoaded = false;
+      this.sourceRecordCount = null;
+      this.datasetError = error.message;
       const row = document.createElement("tr");
       const cell = document.createElement("td");
       cell.colSpan = 10;
@@ -242,11 +276,6 @@ export class LocalDashboard {
 
     this.addedRecords = updatedRecords;
     this.records.push(patient);
-    this.trainingComplete = false;
-    this.transferComplete = false;
-    this.trainingRecordsUsed = 0;
-    document.getElementById("trainingResult").hidden = true;
-    document.getElementById("transferResult").hidden = true;
     this.renderPatientTable();
     this.renderButtons();
     document.getElementById("patientDialog").close();
@@ -259,17 +288,13 @@ export class LocalDashboard {
   }
 
   /**
-   * Enable or disable local actions according to dataset and demo-operation state.
-   * @returns {void} Updates add, train, and send-update button disabled flags.
+   * Enable patient entry only after the local records have passed validation.
+   * @returns {void} Updates the browser-local add-patient button state.
    * Called after initialization and state transitions.
    */
   renderButtons() {
-    document.getElementById("addPatientBtn").disabled =
-      !this.datasetLoaded || this.trainingInProgress || this.transferInProgress;
-    document.getElementById("startTrainingBtn").disabled =
-      !this.datasetLoaded || !this.records.length || this.trainingInProgress;
-    document.getElementById("sendUpdateBtn").disabled =
-      !this.trainingComplete || this.transferInProgress || this.transferComplete;
+    const addPatientButton = document.getElementById("addPatientBtn");
+    if (addPatientButton) addPatientButton.disabled = !this.datasetLoaded;
   }
 
   /**
@@ -297,7 +322,7 @@ export class LocalDashboard {
     if (!this.activityEvents.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "Training and communication activity will appear here.";
+      empty.textContent = "Browser-local patient record changes will appear here.";
       log.appendChild(empty);
       return;
     }
@@ -320,86 +345,4 @@ export class LocalDashboard {
     });
   }
 
-  /**
-   * Run UI-only progress steps with equal delays and report each step to a callback.
-   * @param {string[]} steps Messages defined by the training/transfer sequences.
-   * @param {number} durationMs Total demonstration duration.
-   * @param {Function} onStep Receives message, zero-based index, and rounded percent complete.
-   * @returns {Promise<void>} Resolves after the final timed step; callers then show completion state.
-   */
-  async runSequence(steps, durationMs, onStep) {
-    const interval = durationMs / steps.length;
-    for (let index = 0; index < steps.length; index += 1) {
-      onStep(steps[index], index, Math.round(((index + 1) / steps.length) * 100));
-      await new Promise((resolve) => window.setTimeout(resolve, interval));
-    }
-  }
-
-  /**
-   * Animate the local-training demo and mark its record count as ready for the next demo action.
-   * @returns {Promise<void>} Uses this.records and TRAINING_STEPS; does not execute model training.
-   * Calls runSequence, updates progress/result nodes, then enables sendModelUpdate.
-   */
-  async startTraining() {
-    if (!this.datasetLoaded || this.trainingInProgress || !this.records.length) return;
-
-    this.trainingInProgress = true;
-    this.trainingComplete = false;
-    this.trainingRecordsUsed = this.records.length;
-    this.transferInProgress = false;
-    this.transferComplete = false;
-    document.getElementById("trainingResult").hidden = true;
-    document.getElementById("transferProgress").hidden = true;
-    document.getElementById("transferResult").hidden = true;
-    document.getElementById("trainingProgress").hidden = false;
-    this.renderButtons();
-    this.appendActivity("Local training initialization", "Hospital 02 local training demonstration started; no model computation is performed.");
-
-    await this.runSequence(TRAINING_STEPS, 3500, (message, _index, progress) => {
-      document.getElementById("trainingMessage").textContent = message;
-      document.getElementById("trainingPercent").textContent = `${progress}%`;
-      document.getElementById("trainingProgressFill").style.width = `${progress}%`;
-      document.querySelector("#trainingProgress [role='progressbar']").setAttribute("aria-valuenow", String(progress));
-    });
-
-    document.getElementById("trainingProgress").hidden = true;
-    document.getElementById("trainingRecordCount").textContent = String(this.trainingRecordsUsed);
-    document.getElementById("trainingResult").hidden = false;
-    this.trainingInProgress = false;
-    this.trainingComplete = true;
-    this.renderButtons();
-    this.appendActivity("Training completion", "Local training animation completed in demo mode; no model was trained.");
-  }
-
-  /**
-   * Animate the transfer demonstration after local demo training has completed.
-   * @returns {Promise<void>} Uses TRANSFER_STEPS and runSequence; no request is sent to any server.
-   * Updates progress/activity UI and marks the demonstration complete.
-   */
-  async sendModelUpdate() {
-    if (!this.trainingComplete || this.transferInProgress || this.transferComplete) return;
-
-    this.transferInProgress = true;
-    document.getElementById("transferResult").hidden = true;
-    document.getElementById("transferProgress").hidden = false;
-    this.renderButtons();
-    this.appendActivity("Secure communication initiation", "Frontend demonstration started; no secure server connection was opened.");
-
-    await this.runSequence(TRANSFER_STEPS, 3000, (message, index, progress) => {
-      document.getElementById("transferMessage").textContent = message;
-      document.getElementById("transferPercent").textContent = `${progress}%`;
-      document.getElementById("transferProgressFill").style.width = `${progress}%`;
-      document.querySelector("#transferProgress [role='progressbar']").setAttribute("aria-valuenow", String(progress));
-      if (index === 3) {
-        this.appendActivity("Model update transfer", "The update transfer is part of the frontend demonstration; no request was sent to the central server.");
-      }
-    });
-
-    document.getElementById("transferProgress").hidden = true;
-    document.getElementById("transferResult").hidden = false;
-    this.transferInProgress = false;
-    this.transferComplete = true;
-    this.renderButtons();
-    this.appendActivity("Transfer demonstration completed", "No server acknowledgement was received because no request was sent.");
-  }
 }

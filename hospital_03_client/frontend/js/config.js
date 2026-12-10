@@ -1,6 +1,6 @@
 export const HOSPITAL_ID = "hospital_03";
 export const HOSPITAL_NAME = "Hospital 03 — Integrity & Audit Unit";
-export const DEFAULT_API_BASE_URL = "https://10.250.3.162:8443";
+export const DEFAULT_API_BASE_URL = "http://localhost:8443";
 const API_URL_STORAGE_KEY = "hospital03.apiBaseUrl";
 
 /** Read the browser-saved API base URL, falling back to the configured default if storage is unavailable. */

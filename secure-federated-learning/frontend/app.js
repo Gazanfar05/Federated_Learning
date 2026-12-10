@@ -604,14 +604,15 @@ function renderClientCards() {
   if (!container) return;
 
   container.innerHTML = state.clients.map(client => {
-    const isDropped = client.status === 'DROPPED';
-    const isAnom = client.isAnomalous;
+    const live = state.mode === 'live';
+    const isConnected = client.connectionStatus === 'CONNECTED';
+    const isDropped = live && !isConnected;
+    const isAnom = !live && client.isAnomalous;
 
-    let badgeClass = 'badge-emerald';
+    let badgeClass = live && !isConnected ? 'badge-rose' : 'badge-emerald';
     let badgeText = client.status;
     if (isDropped) {
-      badgeClass = 'badge-rose';
-      badgeText = 'DROPPED';
+      badgeText = 'NOT CONNECTED';
     } else if (isAnom) {
       badgeClass = 'badge-rose';
       badgeText = 'ANOMALOUS (FLAGGED)';
@@ -628,7 +629,7 @@ function renderClientCards() {
               <span>${client.name}</span>
             </div>
             <div class="text-[11px] font-mono text-slate-400 mt-0.5">
-              ${client.ip} • <span class="text-slate-300 font-semibold">${client.samples}</span> samples • Norm: <span class="${isAnom ? 'text-rose-400 font-bold' : 'text-slate-300'}">${client.updateNorm}</span>
+              ${live ? 'mTLS client' : client.ip} • <span class="text-slate-300 font-semibold">${live ? 'Not shared' : client.samples}</span> local samples • ${live ? 'Update metrics: unavailable' : `Norm: <span class="${isAnom ? 'text-rose-400 font-bold' : 'text-slate-300'}">${client.updateNorm}</span>`}
             </div>
           </div>
         </div>
@@ -636,7 +637,7 @@ function renderClientCards() {
           <span class="badge-status ${badgeClass} text-[10px]">
             ${badgeText}
           </span>
-          <div class="text-[10px] text-slate-500 font-mono mt-1">mTLS: Verified</div>
+          <div class="text-[10px] text-slate-500 font-mono mt-1">mTLS: ${live ? (isConnected ? 'Verified' : 'Not connected') : 'Simulator'}</div>
         </div>
       </div>
     `;
@@ -1054,6 +1055,10 @@ function setNarration(title, items) {
  * @flow Uses renderClientCards, chart instances, addLog, setNarration, and playSound.
  */
 window.runScenario = function(scenId) {
+  if (state.mode === 'live') {
+    addLog('WARNING', 'train', 'Demo scenarios are simulator-only. Switch to Simulator mode before running one.');
+    return;
+  }
   playSound('beep');
   
   if (scenId === 1) {
@@ -1359,6 +1364,13 @@ document.getElementById('audioToggleBtn')?.addEventListener('click', () => {
 // Mode switcher: Simulator vs Live Server
 document.getElementById('modeSimBtn')?.addEventListener('click', () => {
   state.mode = 'simulator';
+  document.getElementById('liveTrainingPanel')?.classList.add('hidden');
+  document.getElementById('startGlobalTrainingBtn')?.classList.add('hidden');
+  document.getElementById('kpiRoundCurrent').textContent = '4';
+  document.getElementById('kpiRoundTarget').textContent = '/ 5';
+  document.getElementById('kpiRoundState').textContent = 'AGGREGATION DONE';
+  setRoundProgress(80);
+  renderSimulatorPipeline();
   if (livePollTimer) {
     clearTimeout(livePollTimer);
     livePollTimer = null;
@@ -1371,6 +1383,19 @@ document.getElementById('modeSimBtn')?.addEventListener('click', () => {
 
 document.getElementById('modeLiveBtn')?.addEventListener('click', () => {
   state.mode = 'live';
+  document.getElementById('liveTrainingPanel')?.classList.remove('hidden');
+  document.getElementById('startGlobalTrainingBtn')?.classList.remove('hidden');
+  state.clients.forEach(client => {
+    client.status = 'UNKNOWN';
+    client.connectionStatus = 'UNKNOWN';
+    client.samples = null;
+    client.updateNorm = null;
+    client.anomalyScore = null;
+    client.isAnomalous = false;
+    client.ip = 'mTLS client';
+    client.lastHeartbeat = 'Not reported';
+  });
+  renderClientCards();
   if (livePollTimer) {
     clearTimeout(livePollTimer);
     livePollTimer = null;
@@ -1380,6 +1405,63 @@ document.getElementById('modeLiveBtn')?.addEventListener('click', () => {
   addLog('INFO', 'auth', `Connecting to Live Central Server at ${state.config.proto}://${state.config.host}:${state.config.port}...`);
   playSound('beep');
   pollLiveServer();
+});
+
+document.getElementById('startGlobalTrainingBtn')?.addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  setOpenFLText('liveTrainingMessage', 'Starting a new global training round…');
+  try {
+    const url = `${state.config.proto}://${state.config.host}:${state.config.port}`;
+    const response = await fetch(`${url}/training/local/start-round`, { method: 'POST' });
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.detail || `HTTP ${response.status}`);
+    }
+    setOpenFLText(
+      'liveTrainingMessage',
+      `Round ${result.round_id} started. All three hospitals are training locally.`
+    );
+    addLog('SUCCESS', 'train', `Coordinator started federated round ${result.round_id}`);
+    clearTimeout(livePollTimer);
+    livePollTimer = null;
+    await pollLiveServer();
+  } catch (error) {
+    setOpenFLText('liveTrainingMessage', `Could not start training: ${error.message}`);
+    addLog('WARNING', 'train', `Global training start failed: ${error.message}`);
+    button.disabled = false;
+  }
+});
+
+document.getElementById('saveGlobalCheckpointBtn')?.addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  setOpenFLText('globalCheckpointMessage', 'Saving the current global model checkpoint…');
+  try {
+    const url = `${state.config.proto}://${state.config.host}:${state.config.port}`;
+    const response = await fetch(`${url}/training/local/save-checkpoint`, { method: 'POST' });
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.detail || `HTTP ${response.status}`);
+    }
+
+    setOpenFLText(
+      'globalCheckpointMessage',
+      `Saved model v${result.model_version} for round ${result.round_id} to ${result.checkpoint_dir}`
+    );
+    addLog('SUCCESS', 'train', `Global model v${result.model_version} checkpoint saved for round ${result.round_id}`);
+  } catch (error) {
+    setOpenFLText('globalCheckpointMessage', `Checkpoint save failed: ${error.message}`);
+    addLog('WARNING', 'train', `Global checkpoint save failed: ${error.message}`);
+  } finally {
+    if (state.mode === 'live') {
+      if (livePollTimer) clearTimeout(livePollTimer);
+      livePollTimer = null;
+      await pollLiveServer();
+    } else {
+      button.disabled = false;
+    }
+  }
 });
 
 document.getElementById('openflRefreshBtn')?.addEventListener('click', () => {
@@ -1776,14 +1858,167 @@ function syncLiveClients(payload) {
     } else if (typeof remoteClient.connection_status === 'string' && remoteClient.connection_status.length > 0) {
       local.status = remoteClient.connection_status;
     }
+    local.connectionStatus = remoteClient.connection_status || 'UNKNOWN';
 
     if (Number.isFinite(remoteClient.samples) && remoteClient.samples >= 0) {
       local.samples = remoteClient.samples;
+    }
+    if (typeof remoteClient.last_seen === 'string') {
+      local.lastHeartbeat = new Date(remoteClient.last_seen).toLocaleTimeString();
     }
   });
 
   renderClientCards();
   return true;
+}
+
+/**
+ * Render only coordinator-reported local test metrics for the current model.
+ * @param {*} payload Response from GET /monitoring/metrics.
+ * @param {number} modelVersion Model version reported by GET /training/status.
+ * @returns {void} Updates the live hospital and weighted aggregate result cells.
+ */
+function renderLiveMetrics(payload, modelVersion) {
+  const current = payload && payload.model_version === modelVersion;
+  const hospitals = current && payload.per_hospital && typeof payload.per_hospital === 'object'
+    ? payload.per_hospital
+    : {};
+  const hospitalIds = ['hospital_01', 'hospital_02', 'hospital_03'];
+  hospitalIds.forEach((id, index) => {
+    const evaluation = hospitals[id];
+    const accuracy = evaluation && Number.isFinite(evaluation.accuracy)
+      ? `${(evaluation.accuracy * 100).toFixed(1)}%`
+      : 'Waiting';
+    const samples = evaluation && Number.isFinite(evaluation.test_samples)
+      ? String(evaluation.test_samples)
+      : '—';
+    setOpenFLText(`liveHospital0${index + 1}Accuracy`, accuracy);
+    setOpenFLText(`liveHospital0${index + 1}Samples`, samples);
+  });
+
+  const central = current && payload.central && payload.central.available === true
+    ? payload.central
+    : null;
+  setOpenFLText(
+    'liveCentralAccuracy',
+    central && Number.isFinite(central.accuracy)
+      ? `${(central.accuracy * 100).toFixed(1)}%`
+      : 'Waiting for all evaluations'
+  );
+  setOpenFLText(
+    'liveCentralSamples',
+    central && Number.isFinite(central.test_samples)
+      ? String(central.test_samples)
+      : '—'
+  );
+}
+
+const LIVE_PIPELINE_STAGE_NAMES = [
+  'Round initialization',
+  'mTLS handshake',
+  'Global model broadcast',
+  'Local training',
+  'Hospital updates submitted',
+  'Anomaly screening and FedAvg',
+  'Global model checkpoint saved'
+];
+
+function renderPipelineStages(completedStages, activeStageIndex, message, isComplete = false) {
+  completedStages.forEach((completed, index) => {
+    const node = document.getElementById(`step${index + 1}`);
+    if (!node) return;
+
+    const active = index === activeStageIndex;
+    node.classList.toggle('completed', completed);
+    node.classList.toggle('active', active);
+    const label = node.querySelector('span');
+    if (label) {
+      label.classList.remove(
+        'text-slate-300',
+        'text-slate-400',
+        'text-cyan-300',
+        'text-emerald-300',
+        'font-semibold'
+      );
+      label.classList.add(
+        completed ? 'text-emerald-300' : active ? 'text-cyan-300' : 'text-slate-400'
+      );
+      if (active) label.classList.add('font-semibold');
+    }
+  });
+
+  const lifecycleLabel = document.getElementById('currentLifecycleLabel');
+  if (lifecycleLabel) {
+    lifecycleLabel.textContent = message;
+    lifecycleLabel.classList.toggle('text-emerald-400', isComplete);
+    lifecycleLabel.classList.toggle('text-cyan-400', !isComplete);
+  }
+}
+
+function renderSimulatorPipeline() {
+  renderPipelineStages(
+    [true, true, true, true, true, false, false],
+    5,
+    'Stage 6/7: Robust Aggregation & FedAvg Complete'
+  );
+}
+
+function setRoundProgress(percent) {
+  const progressBar = document.getElementById('kpiRoundProgress');
+  if (!progressBar) return;
+  const value = Math.max(0, Math.min(100, Number(percent) || 0));
+  progressBar.style.width = `${value}%`;
+  progressBar.parentElement?.setAttribute('aria-valuenow', String(value));
+}
+
+function renderLivePipeline(data, connectedClients) {
+  const progress = data.training_progress || {};
+  const requiredUpdates = Number(progress.required_updates) || 3;
+  const submittedUpdates = Number(progress.submitted_updates) || 0;
+  const participants = Array.isArray(progress.participants) ? progress.participants : [];
+  const currentRound = Number(data.current_round) || 0;
+  const roundStarted = currentRound > 0
+    && (data.round_status !== 'INIT' || data.checkpoint_saved === true);
+  const handshakeComplete = participants.length >= requiredUpdates
+    || (data.running && connectedClients >= requiredUpdates);
+  const allUpdatesSubmitted = submittedUpdates >= requiredUpdates;
+  const aggregationComplete = !data.running
+    && data.round_status === 'COMPLETED'
+    && allUpdatesSubmitted;
+  const checkpointComplete = aggregationComplete && data.checkpoint_saved === true;
+  const completedStages = [
+    roundStarted,
+    handshakeComplete,
+    allUpdatesSubmitted,
+    allUpdatesSubmitted,
+    allUpdatesSubmitted,
+    aggregationComplete,
+    checkpointComplete
+  ];
+
+  if (completedStages.every(Boolean)) {
+    renderPipelineStages(
+      completedStages,
+      -1,
+      `Pipeline complete • Round ${currentRound} • Model v${data.model_version} • Checkpoint saved`,
+      true
+    );
+    return;
+  }
+
+  const nextStageIndex = completedStages.findIndex(completed => !completed);
+  const activeStageIndex = data.running || (aggregationComplete && !checkpointComplete)
+    ? nextStageIndex
+    : -1;
+  let message = 'Pipeline waiting • start a global round to begin';
+  if (roundStarted && nextStageIndex >= 0) {
+    const stage = LIVE_PIPELINE_STAGE_NAMES[nextStageIndex];
+    message = data.running
+      ? `Stage ${nextStageIndex + 1}/7: ${stage}`
+      : `Round ${currentRound} incomplete • Next: ${stage}`;
+  }
+
+  renderPipelineStages(completedStages, activeStageIndex, message);
 }
 
 /**
@@ -1796,22 +2031,86 @@ async function pollLiveServer() {
 
   const url = `${state.config.proto}://${state.config.host}:${state.config.port}`;
   try {
-    // 1. Fetch health & status
     const statusResp = await fetch(`${url}/training/status`);
-    if (statusResp.ok) {
-      const data = await statusResp.json();
-      state.currentRound = data.current_round || state.currentRound;
-      document.getElementById('kpiRoundCurrent').textContent = state.currentRound;
+    if (!statusResp.ok) throw new Error(`Training status returned HTTP ${statusResp.status}`);
+    const data = await statusResp.json();
+    state.currentRound = Number.isFinite(data.current_round) ? data.current_round : 0;
+    state.modelVersion = `Model v${data.model_version}`;
+    const roundPhase = data.running
+      ? String(data.round_status || 'ACTIVE').replaceAll('_', ' ')
+      : data.round_status === 'COMPLETED'
+        ? 'COMPLETED'
+        : data.round_status === 'ACTIVE'
+          ? 'PAUSED'
+          : 'IDLE';
+    document.getElementById('kpiRoundCurrent').textContent = state.currentRound;
+    document.getElementById('kpiRoundTarget').textContent = '/ LIVE';
+    document.getElementById('kpiRoundState').textContent = `ROUND ${state.currentRound} • ${roundPhase}`;
+    setRoundProgress(data.training_progress?.percent);
+    document.getElementById('kpiModelVersion').textContent = state.modelVersion;
+    document.getElementById('kpiCheckpointName').textContent = `Coordinator model digest: ${(data.model_digest || 'unavailable').slice(0, 20)}`;
+    document.getElementById('kpiTotalSamples').textContent = 'LOCAL';
+    document.getElementById('kpiSamplesLabel').textContent = 'Rows remain at hospitals';
+    document.getElementById('kpiDpEpsilon').textContent = 'OFF';
+    document.getElementById('kpiDpSuffix').textContent = '';
+    document.getElementById('kpiDpState').textContent = 'NO DP NOISE APPLIED';
+    document.getElementById('kpiAnomalyScore').textContent = '—';
+    document.getElementById('kpiAnomalyStatus').textContent = 'No live anomaly metric';
+    document.getElementById('serverStatusText').textContent = data.running ? 'TRAINING ACTIVE' : 'COORDINATOR ONLINE';
+    setOpenFLText('liveRoundStatus', `Round ${state.currentRound}: ${roundPhase.toLowerCase()}`);
+    setOpenFLText('liveModelVersion', `Model v${data.model_version}`);
+
+    const clientsResp = await fetch(`${url}/monitoring/clients`);
+    if (!clientsResp.ok) throw new Error(`Client status returned HTTP ${clientsResp.status}`);
+    const clientsPayload = await clientsResp.json();
+    syncLiveClients(clientsPayload);
+    const remoteClients = extractLiveClients(clientsPayload) || [];
+    const connectedClients = remoteClients.filter(client => {
+      const lastSeen = Date.parse(client.last_seen || '');
+      return client.connection_status === 'CONNECTED' && Number.isFinite(lastSeen) && Date.now() - lastSeen <= 30000;
+    }).length;
+    document.getElementById('kpiClientsActive').textContent = connectedClients;
+    document.getElementById('kpiQuorumState').textContent = connectedClients >= 2 ? 'QUORUM AVAILABLE' : 'WAITING FOR QUORUM';
+    const button = document.getElementById('startGlobalTrainingBtn');
+    button.disabled = data.running || connectedClients !== 3;
+    button.textContent = data.running ? `Round ${state.currentRound} in progress…` : 'Start Global Training';
+    const checkpointButton = document.getElementById('saveGlobalCheckpointBtn');
+    const checkpointReady = !data.running
+      && Number(data.current_round) > 0
+      && Number(data.model_version) > 1
+      && ['COMPLETED', 'INIT'].includes(data.round_status);
+    if (checkpointButton) checkpointButton.disabled = !checkpointReady;
+    renderLivePipeline(data, connectedClients);
+    if (data.checkpoint_saved) {
+      const savedAt = data.checkpoint_saved_at
+        ? new Date(data.checkpoint_saved_at).toLocaleString()
+        : 'time not recorded';
+      setOpenFLText(
+        'globalCheckpointMessage',
+        `${data.checkpoint_type === 'manual' ? 'Manually saved' : 'Round checkpoint'} • Round ${data.current_round}, model v${data.model_version} • ${savedAt}`
+      );
     }
 
-    // 2. Fetch clients
-    const clientsResp = await fetch(`${url}/monitoring/clients`);
-    if (clientsResp.ok) {
-      const cData = await clientsResp.json();
-      syncLiveClients(cData);
-    }
-  } catch (e) {
-    console.debug('Polling note:', e);
+    const metricsResp = await fetch(`${url}/monitoring/metrics`);
+    if (!metricsResp.ok) throw new Error(`Metrics returned HTTP ${metricsResp.status}`);
+    const metrics = await metricsResp.json();
+    renderLiveMetrics(metrics, data.model_version);
+    setOpenFLText(
+      'liveTrainingMessage',
+      data.running
+        ? `Round ${state.currentRound} is running; waiting for hospital updates.`
+        : connectedClients === 3
+          ? 'All three hospitals are connected. Start global training when ready.'
+          : `Waiting for all three hospital clients (${connectedClients}/3 connected).`
+    );
+  } catch (error) {
+    setOpenFLText('liveTrainingMessage', `Live coordinator unavailable: ${error.message}`);
+    const button = document.getElementById('startGlobalTrainingBtn');
+    if (button) button.disabled = true;
+    const checkpointButton = document.getElementById('saveGlobalCheckpointBtn');
+    if (checkpointButton) checkpointButton.disabled = true;
+    document.getElementById('serverStatusText').textContent = 'API UNAVAILABLE';
+    console.debug('Live coordinator error:', error);
   }
 
   refreshOpenFLMonitoring();

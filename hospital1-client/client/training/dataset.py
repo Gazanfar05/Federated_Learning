@@ -9,7 +9,7 @@ import torch
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, TensorDataset
 
-from client.config import DATA_PATH, DATA_SPLIT_SEED
+from client.config import DATA_PATH, DATA_SPLIT_SEED, TEST_DATA_PATH
 
 
 EXPECTED_COLUMNS = [
@@ -23,6 +23,7 @@ EXPECTED_COLUMNS = [
     "Age",
     "Outcome",
 ]
+FEATURE_SCALES = np.array([20, 250, 150, 120, 1000, 80, 3, 120], dtype=np.float32)
 
 
 def load_hospital1_csv(path: str | None = None) -> pd.DataFrame:
@@ -43,58 +44,78 @@ def load_hospital1_csv(path: str | None = None) -> pd.DataFrame:
     return df
 
 
-def prepare_local_dataset(path: str | None = None, test_size: float = 0.2, val_size: float = 0.2):
-    """Clean, split, standardize, and tensorize the local Hospital 01 records.
+def prepare_local_dataset(
+    path: str | None = None,
+    test_path: str | None = None,
+    test_size: float = 0.2,
+    val_size: float = 0.2,
+):
+    """Split and tensorize local records with shared feature scaling.
 
     Args:
-        path: Optional input CSV, falling back to ``DATA_PATH``.
-        test_size, val_size: Fractions used for deterministic stratified splits;
-            split randomness is fixed by ``DATA_SPLIT_SEED``.
+        path: Optional training CSV path, falling back to ``DATA_PATH``.
+        test_path: Optional held-out test CSV path, falling back to ``TEST_DATA_PATH``.
+        test_size, val_size: Fractions used for deterministic stratified splits
+            only when no separate test file exists; split randomness is fixed by
+            ``DATA_SPLIT_SEED``.
 
     Returns:
-        Mapping of train/validation/test ``TensorDataset`` objects, training-set
-        feature means/stds, and sample counts. The round coordinator trains on
-        the ``train`` entry; validation and test sets remain available to callers.
+        Mapping of train/validation/test ``TensorDataset`` objects and sample counts.
     """
-    df = load_hospital1_csv(path)
-    data = df.copy()
+    data = load_hospital1_csv(path)
+    X = data.drop(columns=["Outcome"]).to_numpy(dtype=np.float32)
+    y = data["Outcome"].to_numpy(dtype=np.float32)
+    actual_test_path = test_path or TEST_DATA_PATH
 
-    # Deterministic handling of missing values.
-    for col in ["Glucose", "BloodPressure", "SkinThickness", "Insulin", "BMI"]:
-        median = data[col].median()
-        data[col] = data[col].fillna(median)
+    if actual_test_path and os.path.isfile(actual_test_path):
+        test_data = load_hospital1_csv(actual_test_path)
+        X_train, y_train = X, y
+        X_test = test_data.drop(columns=["Outcome"]).to_numpy(dtype=np.float32)
+        y_test = test_data["Outcome"].to_numpy(dtype=np.float32)
+        X_val, y_val = None, None
+    else:
+        X_train, X_test, y_train, y_test = train_test_split(
+            X,
+            y,
+            test_size=test_size,
+            random_state=DATA_SPLIT_SEED,
+            stratify=y if len(np.unique(y)) > 1 else None,
+        )
+        X_train, X_val, y_train, y_val = train_test_split(
+            X_train,
+            y_train,
+            test_size=val_size / (1.0 - test_size),
+            random_state=DATA_SPLIT_SEED,
+            stratify=y_train if len(np.unique(y_train)) > 1 else None,
+        )
 
-    X = data.drop(columns=["Outcome"]).astype(float)
-    y = data["Outcome"].astype(int)
+    def transform(features: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if np.isinf(features).any() or not np.isfinite(labels).all():
+            raise ValueError("Dataset contains infinite feature values or invalid labels.")
+        features = np.where(np.isnan(features), 0.0, features) / FEATURE_SCALES
+        if not np.isin(labels, [0.0, 1.0]).all():
+            raise ValueError("Outcome must contain only binary 0/1 labels.")
+        return features.astype(np.float32), labels.astype(np.float32)
 
-    # Deterministic split: train/validation/test with fixed seed.
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=test_size, random_state=DATA_SPLIT_SEED, stratify=y
+    X_train, y_train = transform(X_train, y_train)
+    X_test, y_test = transform(X_test, y_test)
+
+    train_ds = TensorDataset(torch.tensor(X_train), torch.tensor(y_train))
+    val_ds = (
+        TensorDataset(torch.tensor(X_val), torch.tensor(y_val))
+        if X_val is not None and y_val is not None
+        else None
     )
-    X_train, X_val, y_train, y_val = train_test_split(
-        X_train, y_train, test_size=val_size / (1.0 - test_size), random_state=DATA_SPLIT_SEED, stratify=y_train
-    )
-
-    # Standardize features deterministically.
-    means = X_train.mean(axis=0)
-    stds = X_train.std(axis=0).replace(0, 1.0)
-    X_train = (X_train - means) / stds
-    X_val = (X_val - means) / stds
-    X_test = (X_test - means) / stds
-
-    train_ds = TensorDataset(torch.tensor(X_train.to_numpy(), dtype=torch.float32), torch.tensor(y_train.to_numpy(), dtype=torch.float32))
-    val_ds = TensorDataset(torch.tensor(X_val.to_numpy(), dtype=torch.float32), torch.tensor(y_val.to_numpy(), dtype=torch.float32))
-    test_ds = TensorDataset(torch.tensor(X_test.to_numpy(), dtype=torch.float32), torch.tensor(y_test.to_numpy(), dtype=torch.float32))
+    test_ds = TensorDataset(torch.tensor(X_test), torch.tensor(y_test))
 
     return {
         "train": train_ds,
         "val": val_ds,
         "test": test_ds,
-        "feature_means": means.to_dict(),
-        "feature_stds": stds.to_dict(),
+        "feature_scales": FEATURE_SCALES.copy(),
         "sample_counts": {
             "train": len(train_ds),
-            "val": len(val_ds),
+            "val": len(val_ds) if val_ds is not None else 0,
             "test": len(test_ds),
         },
     }

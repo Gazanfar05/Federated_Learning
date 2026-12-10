@@ -40,11 +40,12 @@ class ClientConfig:
 
     client_id: str = "hospital_03"
     hospital_name: str = "Hospital 3"
-    server_url: str = "https://127.0.0.1:8443"
+    server_url: str = "https://127.0.0.1:8444"
     ca_cert: Path = ROOT_DIR / "certificates" / "ca.crt"
     client_cert: Path = ROOT_DIR / "certificates" / "hospital3.crt"
     client_key: Path = ROOT_DIR / "certificates" / "hospital3.key"
-    data_path: Path = ROOT_DIR / "data" / "hospital3.csv"
+    data_path: Path = ROOT_DIR / "data" / "federated" / "train.csv"
+    test_data_path: Path = ROOT_DIR / "data" / "federated" / "test.csv"
     checkpoints_dir: Path = ROOT_DIR / "checkpoints"
     logs_dir: Path = ROOT_DIR / "logs"
     local_epochs: int = 3
@@ -69,11 +70,12 @@ class ClientConfig:
         return cls(
             client_id=os.getenv("CLIENT_ID", "hospital_03"),
             hospital_name=os.getenv("HOSPITAL_NAME", "Hospital 3"),
-            server_url=os.getenv("SERVER_URL", "https://127.0.0.1:8443"),
+            server_url=os.getenv("SERVER_URL", "https://127.0.0.1:8444"),
             ca_cert=_path_from_env("CA_CERT", "certificates/ca.crt"),
             client_cert=_path_from_env("CLIENT_CERT", "certificates/hospital3.crt"),
             client_key=_path_from_env("CLIENT_KEY", "certificates/hospital3.key"),
-            data_path=_path_from_env("DATA_PATH", "data/hospital3.csv"),
+            data_path=_path_from_env("DATA_PATH", "data/federated/train.csv"),
+            test_data_path=_path_from_env("TEST_DATA_PATH", "data/federated/test.csv"),
             local_epochs=int(os.getenv("LOCAL_EPOCHS", "3")),
             batch_size=int(os.getenv("BATCH_SIZE", "32")),
             learning_rate=float(os.getenv("LEARNING_RATE", "0.001")),

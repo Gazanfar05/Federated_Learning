@@ -23,6 +23,7 @@
           <a class="nav-item" href="#global-model-section"><span class="dot"></span>Global Model</a>
           <a class="nav-item" href="#dataset-section"><span class="dot"></span>Dataset Readiness</a>
           <a class="nav-item" href="#patient-database-section"><span class="dot"></span>Patient Database</a>
+          <a class="nav-item" href="#diabetes-prediction-section"><span class="dot"></span>Diabetes Check</a>
           <a class="nav-item" href="#training-section"><span class="dot"></span>Training Workspace</a>
           <a class="nav-item" href="#evaluation-section"><span class="dot"></span>Evaluation</a>
           <a class="nav-item" href="#update-review-section"><span class="dot"></span>Update Review</a>
@@ -82,6 +83,7 @@
               <h3>Dataset Readiness</h3>
               <span id="loading-secondary"></span>
             </div>
+            <p class="section-description">This is the browser-local CSV preview; federated train and test sample counts come from coordinator receipts.</p>
             <div id="dataset-info" class="info-stack"></div>
           </aside>
 
@@ -127,8 +129,33 @@
               <span id="loading-trainingStatus"></span>
             </div>
             <div id="training-info" class="info-stack"></div>
+            <div class="training-actions">
+              <button class="primary-btn" id="start-local-training-btn" type="button" disabled>Start Local Training &amp; Send Update</button>
+              <p id="training-action-status" class="section-description" aria-live="polite">Waiting for coordinator status.</p>
+            </div>
             <div id="training-note" style="margin-top: 16px;"></div>
-            <div id="local-workflow" class="local-workflow"></div>
+          </section>
+
+          <section id="diabetes-prediction-section" class="card section-card">
+            <div class="card-header">
+              <h3>New Patient Diabetes Check</h3>
+              <span class="meta">Global model · demo only</span>
+            </div>
+            <p class="section-description">Enter the eight clinical features to get a positive/negative result from the current federated model. This sends only the entered feature values to the coordinator API for inference; they are not saved. Use synthetic data only—this is not a medical diagnosis.</p>
+            <form id="prediction-form" class="patient-form-grid">
+              <label>Pregnancies<input name="pregnancies" type="number" min="0" max="20" step="1" required /></label>
+              <label>Glucose<input name="glucose" type="number" min="0" max="400" step="1" required /></label>
+              <label>Blood Pressure<input name="blood_pressure" type="number" min="0" max="250" step="1" required /></label>
+              <label>Skin Thickness<input name="skin_thickness" type="number" min="0" max="100" step="1" required /></label>
+              <label>Insulin<input name="insulin" type="number" min="0" max="1000" step="1" required /></label>
+              <label>BMI<input name="bmi" type="number" min="0" max="100" step="0.1" required /></label>
+              <label>Diabetes Pedigree Function<input name="diabetes_pedigree_function" type="number" min="0" max="3" step="0.001" required /></label>
+              <label>Age<input name="age" type="number" min="1" max="120" step="1" required /></label>
+              <div class="dialog-actions">
+                <button class="primary-btn" id="predict-diabetes-btn" type="submit">Check Diabetes</button>
+              </div>
+            </form>
+            <div id="prediction-result" class="info-stack" role="status" aria-live="polite"></div>
           </section>
 
           <aside id="evaluation-section" class="card side-card">
@@ -192,9 +219,9 @@
       </form>
     </dialog>
 
-    <script src="./config.js"></script>
+    <script src="./config.js?v=local-status"></script>
     <script src="./api.js"></script>
     <script src="./components.js"></script>
-    <script src="./app.js"></script>
+    <script src="./app.js?v=local-status-3"></script>
   </body>
 </html>

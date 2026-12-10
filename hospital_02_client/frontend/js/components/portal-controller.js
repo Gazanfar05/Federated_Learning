@@ -20,14 +20,26 @@ export class PortalController {
    * @returns {PortalController} A controller holding API state and fixed dashboard DOM targets.
    * init calls refreshAll after the browser event handlers have been connected.
    */
-  constructor(apiService, settings) {
+  constructor(apiService, settings, localDashboard) {
     this.api = apiService;
     this.settings = settings;
+    this.localDashboard = localDashboard;
     this.lastUpdatedMs = 0;
+    this.trainingStatus = null;
+    this.trainingActionPending = false;
+    this.trainingActionMessage = "Start one shared round; all connected hospital workers train on their local partitions.";
     this.nodes = {
       overviewGrid: document.getElementById("overviewGrid"),
       latestEvalBlock: document.getElementById("latestEvalBlock"),
       validationHistoryBlock: document.getElementById("validationHistoryBlock"),
+      trainingStatusBlock: document.getElementById("trainingStatusBlock"),
+      trainingStatusFreshness: document.getElementById("trainingStatusFreshness"),
+      startLocalTrainingBtn: document.getElementById("startLocalTrainingBtn"),
+      trainingActionStatus: document.getElementById("trainingActionStatus"),
+      predictionForm: document.getElementById("predictionForm"),
+      predictionResult: document.getElementById("predictionResult"),
+      predictDiabetesBtn: document.getElementById("predictDiabetesBtn"),
+      coordinatorActivityLog: document.getElementById("coordinatorActivityLog"),
       validationWorkspace: document.getElementById("validationWorkspace"),
       featureQualityBlock: document.getElementById("featureQualityBlock"),
       featureQualityChart: document.getElementById("featureQualityChart"),
@@ -78,11 +90,13 @@ export class PortalController {
   async refreshOverview() {
     renderLoading(this.nodes.overviewGrid, "Loading core status...");
     renderLoading(this.nodes.latestEvalBlock, "Loading latest evaluation...");
-    renderLoading(this.nodes.validationHistoryBlock, "Loading validation history...");
+    renderLoading(this.nodes.validationHistoryBlock, "Loading coordinator activity...");
 
     const cards = [];
 
     let health;
+    let trainingStatus = null;
+    let trainingStatusError = "";
     try {
       health = await this.api.getHealth();
       cards.push({ title: "Central API Connectivity", status: "ok", statusLabel: "Healthy", note: `Round ${health.round}, model version ${health.model_version}` });
@@ -91,63 +105,84 @@ export class PortalController {
     }
 
     try {
-      const model = await this.api.getModelCurrent();
-      cards.push({ title: "Current Model Metadata", status: "available", statusLabel: "Available", note: `Version ${model.model_version}, round ${model.round_id}` });
+      trainingStatus = await this.api.getTrainingStatus();
     } catch (error) {
-      cards.push({ title: "Current Model Metadata", status: "unavailable", statusLabel: "Unavailable", note: error.message });
+      trainingStatusError = error.message;
     }
 
-    try {
-      const clients = await this.api.getMonitoringClients();
-      const local = (clients.clients || []).find((item) => item.client_id === hospitalConfig.hospitalId);
-      if (local) {
-        cards.push({ title: "Local Validation Readiness", status: "partial", statusLabel: "Central-only", note: "Local dataset checks require hospital-local agent endpoints." });
-      } else {
-        cards.push({ title: "Local Validation Readiness", status: "warning", statusLabel: "Not observed", note: "hospital_02 is not visible in central monitoring clients list." });
-      }
-    } catch (error) {
-      cards.push({ title: "Local Validation Readiness", status: "unavailable", statusLabel: "Unavailable", note: error.message });
-    }
+    const modelVersion = trainingStatus?.model_version ?? health?.model_version;
+    const currentRound = trainingStatus?.current_round ?? health?.round;
+    const trainingActivity = trainingStatus
+      ? trainingStatus.running ? "Training is active." : "No training is currently active."
+      : `Training activity unavailable: ${trainingStatusError}.`;
+    cards.push({
+      title: "Coordinator Model State",
+      status: modelVersion !== undefined && currentRound !== undefined ? "ok" : "unavailable",
+      statusLabel: modelVersion !== undefined && currentRound !== undefined ? `v${modelVersion} · Round ${currentRound}` : "Unavailable",
+      note: `${trainingActivity} Model version and round are coordinator-reported; weights and full metadata require hospital authentication.`,
+    });
 
-    cards.push({ title: "Feature-schema Status", status: "partial", statusLabel: "Pending local report", note: "Schema checks are displayed only after a hospital-local validation report is supplied." });
-    cards.push({ title: "Dataset Validation Status", status: "partial", statusLabel: "Pending local report", note: "No validated local dataset summary received from agent endpoints." });
+    const dataset = this.localDashboard.getDatasetSummary();
+    const datasetNote = dataset.ready
+      ? `${dataset.sampleCount} browser CSV preview rows passed required-column, numeric, and range checks. Records stay in this browser; federated training uses the separate expanded split.`
+      : dataset.error || "Checking the Hospital 02 local CSV.";
+    cards.push({
+      title: "Local Dataset Readiness",
+      status: dataset.ready ? "ok" : "unavailable",
+      statusLabel: dataset.ready ? "Ready" : "Not ready",
+      note: datasetNote,
+    });
+    cards.push({
+      title: "Feature Schema",
+      status: dataset.ready ? "ok" : "unavailable",
+      statusLabel: dataset.ready ? `${dataset.featureCount} features valid` : "Unavailable",
+      note: dataset.ready ? "Required columns and row values passed local checks." : "Local schema checks have not passed.",
+    });
 
     renderStatusCards(this.nodes.overviewGrid, cards);
 
     try {
       const evaluation = await this.api.getEvaluationLatest();
-      renderMetricGrid(this.nodes.latestEvalBlock, [
-        { label: "Accuracy", value: String(evaluation.accuracy ?? "Unavailable") },
-        { label: "Loss", value: String(evaluation.loss ?? "Unavailable") },
-        { label: "Validation Samples", value: String(evaluation.validation_sample_count ?? "Unavailable") },
-        { label: "Model Version", value: String(evaluation.model_version ?? "Unavailable") },
-        { label: "Round", value: String(evaluation.round_number ?? "Unavailable") },
-        { label: "Timestamp", value: formatTimestamp(evaluation.evaluation_timestamp) }
-      ]);
+      if (!evaluation.available) {
+        renderEmpty(
+          this.nodes.latestEvalBlock,
+          "Awaiting first completed round",
+          evaluation.reason || "Hospital 02 reports metrics after evaluating the aggregated global model on its local test split."
+        );
+      } else {
+        renderMetricGrid(this.nodes.latestEvalBlock, [
+          { label: "Accuracy", value: `${(evaluation.accuracy * 100).toFixed(2)}%` },
+          { label: "Loss", value: String(evaluation.loss) },
+          { label: "Local test samples", value: String(evaluation.validation_sample_count) },
+          { label: "Model Version", value: `v${evaluation.model_version}` },
+          { label: "Round", value: String(evaluation.round_number) },
+          { label: "Timestamp", value: formatTimestamp(evaluation.evaluation_timestamp) }
+        ]);
+      }
     } catch (error) {
       renderEmpty(
         this.nodes.latestEvalBlock,
-        "No local evaluation result",
-        `Unavailable: ${error.message}. Genuine local evaluation metrics will appear when the hospital-local agent provides an approved aggregate summary.`
+        "Coordinator evaluation unavailable",
+        error.message
       );
     }
 
     try {
-      const history = await this.api.getDatasetValidationHistory();
-      if (!history.records || !history.records.length) {
-        renderEmpty(this.nodes.validationHistoryBlock, "Validation history is empty", "No validated local history records have been provided yet.");
+      const history = await this.api.getTimelineEvents();
+      if (!history.events || !history.events.length) {
+        renderEmpty(this.nodes.validationHistoryBlock, "No coordinator events recorded yet", "Round, update, and evaluation events appear here after Hospital 02 participates.");
       } else {
-        const rows = history.records.slice(0, 8).map((record) => ({
-          label: formatTimestamp(record.timestamp),
-          value: record.status || "Unknown"
-        }));
-        renderMetricGrid(this.nodes.validationHistoryBlock, rows);
+        renderTimeline(this.nodes.validationHistoryBlock, history.events.slice(0, 8).map((event) => ({
+          title: event.type || event.event_type || "Coordinator event",
+          timestamp: formatTimestamp(event.timestamp),
+          message: event.message || event.type || "No event details supplied.",
+        })));
       }
     } catch (error) {
       renderEmpty(
         this.nodes.validationHistoryBlock,
-        "Validation history unavailable",
-        `Unavailable: ${error.message}. This section will render only verified timeline records from a local source.`
+        "Coordinator activity unavailable",
+        error.message
       );
     }
 
@@ -155,135 +190,232 @@ export class PortalController {
     this.updateStaleBadge();
   }
 
-  /**
-   * Fetch the latest local dataset validation report and render its named checks.
-   * @returns {Promise<void>} Calls getDatasetValidationReport, then renderValidationTable;
-   * on failure it renders unavailable checks and the request error in the validation workspace.
-   */
-  async refreshValidation() {
-    renderLoading(this.nodes.validationWorkspace, "Loading dataset validation workspace...");
+  /** Render live coordinator round status, local evaluation, update receipt, and sourced activity. */
+  async refreshTrainingStatus() {
+    renderLoading(this.nodes.trainingStatusBlock, "Loading coordinator round status...");
+    renderLoading(this.nodes.coordinatorActivityLog, "Loading coordinator activity...");
 
     try {
-      const report = await this.api.getDatasetValidationReport();
-      const checks = [
-        {
-          name: "Required feature columns",
-          status: report.required_feature_columns_check?.status || "unavailable",
-          statusLabel: report.required_feature_columns_check?.status || "Unavailable",
-          detail: report.required_feature_columns_check?.detail || "No local report"
-        },
-        {
-          name: "Missing-value checks",
-          status: report.missing_value_check?.status || "unavailable",
-          statusLabel: report.missing_value_check?.status || "Unavailable",
-          detail: report.missing_value_check?.detail || "No local report"
-        },
-        {
-          name: "Numeric-type validation",
-          status: report.numeric_type_check?.status || "unavailable",
-          statusLabel: report.numeric_type_check?.status || "Unavailable",
-          detail: report.numeric_type_check?.detail || "No local report"
-        },
-        {
-          name: "Invalid target values",
-          status: report.target_value_check?.status || "unavailable",
-          statusLabel: report.target_value_check?.status || "Unavailable",
-          detail: report.target_value_check?.detail || "No local report"
-        },
-        {
-          name: "Duplicate detection",
-          status: report.duplicate_detection?.status || "unavailable",
-          statusLabel: report.duplicate_detection?.status || "Unavailable",
-          detail: report.duplicate_detection?.detail || "Not supplied"
-        },
-        {
-          name: "Sample count",
-          status: report.sample_count?.status || "unavailable",
-          statusLabel: report.sample_count?.status || "Unavailable",
-          detail: report.sample_count?.detail || "No local report"
-        },
-        {
-          name: "Class balance",
-          status: report.class_balance?.status || "unavailable",
-          statusLabel: report.class_balance?.status || "Unavailable",
-          detail: report.class_balance?.detail || "No local report"
-        },
-        {
-          name: "Train/validation split",
-          status: report.split_info?.status || "unavailable",
-          statusLabel: report.split_info?.status || "Unavailable",
-          detail: report.split_info?.detail || "No local report"
-        },
-        {
-          name: "Validation warnings",
-          status: report.validation_warnings?.length ? "warning" : "ok",
-          statusLabel: report.validation_warnings?.length ? "Warnings" : "None",
-          detail: report.validation_warnings?.length ? report.validation_warnings.join(" | ") : "No warnings recorded"
-        }
+      const status = await this.api.getTrainingStatus();
+      this.trainingStatus = status;
+      this.updateTrainingAction();
+      const progress = status.training_progress || {};
+      const rows = [
+        { label: "Round status", value: status.running ? "Training active" : status.round_status || "Idle" },
+        { label: "Training job", value: status.training_job_id || "No active job" },
+        { label: "Current round", value: String(status.current_round ?? "Not started") },
+        { label: "Global model", value: status.model_version === undefined ? "Not reported" : `v${status.model_version}` },
+        { label: "Accepted hospital updates", value: `${progress.submitted_updates ?? 0} / ${progress.required_updates ?? 0}` },
+        { label: "Round progress", value: `${progress.percent ?? 0}%` },
       ];
-      renderValidationTable(this.nodes.validationWorkspace, checks);
+
+      const [evaluationResult, updatesResult, eventsResult] = await Promise.allSettled([
+        this.api.getEvaluationLatest(),
+        this.api.getUpdateReviews(),
+        this.api.getTimelineEvents(),
+      ]);
+      if (evaluationResult.status === "fulfilled") {
+        const evaluation = evaluationResult.value;
+        rows.push(
+          { label: "Hospital 02 test accuracy", value: evaluation.available ? `${(evaluation.accuracy * 100).toFixed(2)}%` : "Awaiting first completed round" },
+          { label: "Hospital 02 local test rows", value: evaluation.available ? String(evaluation.validation_sample_count) : "Not reported yet" },
+        );
+      } else {
+        rows.push({ label: "Hospital 02 evaluation", value: `Request failed: ${evaluationResult.reason.message}` });
+      }
+
+      const latestUpdate = updatesResult.status === "fulfilled" ? updatesResult.value.updates?.[0] : null;
+      rows.push({
+        label: "Latest update receipt",
+        value: latestUpdate ? `${latestUpdate.status} · round ${latestUpdate.round_id}` : "No update receipt yet",
+      });
+      if (updatesResult.status === "rejected") {
+        rows.push({ label: "Update review", value: `Request failed: ${updatesResult.reason.message}` });
+      }
+
+      renderMetricGrid(this.nodes.trainingStatusBlock, rows);
+      this.nodes.trainingStatusFreshness.textContent = "Fresh";
+      this.nodes.trainingStatusFreshness.className = "badge badge-ok";
+
+      if (eventsResult.status === "fulfilled" && eventsResult.value.events?.length) {
+        renderTimeline(this.nodes.coordinatorActivityLog, eventsResult.value.events.map((event) => ({
+          title: event.type || event.event_type || "Coordinator event",
+          timestamp: formatTimestamp(event.timestamp),
+          message: event.message || event.type || "No event details supplied.",
+        })));
+      } else if (eventsResult.status === "fulfilled") {
+        renderEmpty(
+          this.nodes.coordinatorActivityLog,
+          "No coordinator events recorded yet",
+          "Round, update, and evaluation events appear here after Hospital 02 participates.",
+        );
+      } else {
+        renderError(this.nodes.coordinatorActivityLog, "Coordinator activity unavailable", eventsResult.reason.message);
+      }
     } catch (error) {
-      const fallbackChecks = [
-        "Required feature columns",
-        "Missing-value checks",
-        "Numeric-type validation",
-        "Invalid target values",
-        "Duplicate detection",
-        "Sample count",
-        "Class balance",
-        "Train/validation split",
-        "Validation warnings"
-      ].map((name) => ({
-        name,
-        status: "unavailable",
-        statusLabel: "Unavailable",
-        detail: "Hospital-local validation report has not been supplied yet."
-      }));
-      renderValidationTable(this.nodes.validationWorkspace, fallbackChecks);
-      const note = createElement("div", "error-state");
-      note.appendChild(createElement("strong", "", "Validation report unavailable"));
-      note.appendChild(createElement("p", "", error.message));
-      this.nodes.validationWorkspace.appendChild(note);
+      this.trainingStatus = null;
+      this.updateTrainingAction();
+      renderError(this.nodes.trainingStatusBlock, "Coordinator status unavailable", error.message);
+      this.nodes.trainingStatusFreshness.textContent = "Unavailable";
+      this.nodes.trainingStatusFreshness.className = "badge badge-error";
     }
   }
 
-  /**
-   * Load local feature-quality aggregates for metric summaries and valid-percent bars.
-   * @returns {Promise<void>} Calls getFeatureQualityReport, renderMetricGrid, and renderStackedBars;
-   * failures produce empty/report-unavailable states.
-   */
-  async refreshFeatureQuality() {
-    renderLoading(this.nodes.featureQualityBlock, "Loading feature quality report...");
-    renderLoading(this.nodes.featureQualityChart, "Loading feature quality visualization...");
+  /** Reflect coordinator/pending state in the shared-round action without simulating progress. */
+  updateTrainingAction() {
+    const active = Boolean(this.trainingStatus?.running);
+    this.nodes.startLocalTrainingBtn.disabled = this.trainingActionPending || active || !this.trainingStatus;
+    this.nodes.trainingActionStatus.textContent = active
+      ? `Shared round ${this.trainingStatus.current_round} is running. Connected hospital clients are training locally and submitting updates.`
+      : this.trainingActionMessage;
+  }
 
+  /** Start and monitor the coordinator round initiated from Hospital 02. */
+  async startLocalTraining() {
+    if (this.trainingActionPending || this.trainingStatus?.running) return;
+    this.trainingActionPending = true;
+    this.trainingActionMessage = "Starting a shared federated round...";
+    this.updateTrainingAction();
     try {
-      const report = await this.api.getFeatureQualityReport();
-      renderMetricGrid(this.nodes.featureQualityBlock, [
-        { label: "Feature completeness", value: String(report.feature_completeness ?? "Unavailable") },
-        { label: "Valid vs invalid", value: String(report.valid_invalid_summary ?? "Unavailable") },
-        { label: "Range warnings", value: String(report.range_warning_count ?? "Unavailable") },
-        { label: "Schema compatibility", value: String(report.schema_compatibility ?? "Unavailable") },
-        { label: "Validation summary", value: String(report.summary_status ?? "Unavailable") }
-      ]);
-
-      const rows = Array.isArray(report.features)
-        ? report.features
-            .filter((item) => Number.isFinite(item.valid_percent))
-            .map((item) => ({ name: item.name || "Unnamed", validPercent: item.valid_percent }))
-        : [];
-      renderStackedBars(this.nodes.featureQualityChart, rows, {
-        emptyText: "No feature-level percentages are available yet."
-      });
+      const started = await this.api.startLocalTrainingRound();
+      const roundId = Number(started.round_id);
+      if (!Number.isInteger(roundId) || roundId < 1) {
+        throw new Error("Coordinator returned an invalid round identifier.");
+      }
+      this.trainingActionMessage = `Round ${roundId} started. All connected hospital clients train locally and send updates.`;
+      this.updateTrainingAction();
+      const deadline = Date.now() + 150000;
+      while (Date.now() < deadline) {
+        await this.refreshTrainingStatus();
+        if (this.trainingStatus?.current_round === roundId && this.trainingStatus.round_status === "COMPLETED") {
+          this.trainingActionMessage = `Round ${roundId} completed; the global model was aggregated and distributed to hospital clients.`;
+          await this.refreshAll();
+          return;
+        }
+        if (this.trainingStatus?.current_round === roundId && this.trainingStatus.round_status === "FAILED") {
+          throw new Error(`Round ${roundId} failed. Check coordinator activity for details.`);
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+      }
+      this.trainingActionMessage = `Round ${roundId} is still in progress. Refresh the page to check coordinator status.`;
     } catch (error) {
+      this.trainingActionMessage = `Training could not start or complete: ${error.message}`;
+    } finally {
+      this.trainingActionPending = false;
+      this.updateTrainingAction();
+    }
+  }
+
+  /** Request a transient prediction from the global model; never include identifiers or outcome labels. */
+  async predictDiabetes(event) {
+    event.preventDefault();
+    const form = this.nodes.predictionForm;
+    if (!form.reportValidity()) return;
+    this.nodes.predictDiabetesBtn.disabled = true;
+    this.nodes.predictionResult.textContent = "Scoring this synthetic example with the current global model...";
+    const features = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, Number(value)]));
+    try {
+      const prediction = await this.api.predictDiabetes(features);
+      this.nodes.predictionResult.textContent = `${prediction.label} · probability ${(prediction.probability * 100).toFixed(1)}% · model v${prediction.model_version}, round ${prediction.round_id}. Demo prediction only; not a medical diagnosis.`;
+    } catch (error) {
+      this.nodes.predictionResult.textContent = `Prediction unavailable: ${error.message}`;
+    } finally {
+      this.nodes.predictDiabetesBtn.disabled = false;
+    }
+  }
+
+  /** Render checks from the browser-local dataset and verified federated receipts. */
+  async refreshValidation() {
+    renderLoading(this.nodes.validationWorkspace, "Loading dataset validation workspace...");
+
+    const dataset = this.localDashboard.getQualitySummary();
+    const [updatesResult, evaluationResult] = await Promise.allSettled([
+      this.api.getUpdateReviews(),
+      this.api.getEvaluationLatest(),
+    ]);
+    const latestUpdate = updatesResult.status === "fulfilled"
+      ? updatesResult.value.updates?.[0]
+      : null;
+    const evaluation = evaluationResult.status === "fulfilled" ? evaluationResult.value : null;
+    const classBalance = dataset.ready
+      ? Object.entries(dataset.classCounts).map(([label, count]) => `Outcome ${label}: ${count}`).join("; ") || "No rows"
+      : dataset.error || "Local dataset is not loaded.";
+    const checks = [
+      {
+        name: "Hospital 02 browser CSV preview",
+        status: dataset.ready ? "ok" : "error",
+        statusLabel: dataset.ready ? "Loaded" : "Not ready",
+        detail: dataset.ready
+          ? `${dataset.sampleCount} local preview rows; no patient rows were uploaded.`
+          : dataset.error || "Local dataset is not loaded.",
+      },
+      {
+        name: "Required columns and numeric ranges",
+        status: dataset.ready && dataset.invalidRows === 0 ? "ok" : dataset.ready ? "warning" : "error",
+        statusLabel: dataset.ready && dataset.invalidRows === 0 ? "Passed" : dataset.ready ? "Warnings" : "Not checked",
+        detail: dataset.ready
+          ? `${dataset.featureCount} features and target checked across ${dataset.rowCount} rows; ${dataset.invalidRows} invalid rows.`
+          : "Local schema and range checks did not complete.",
+      },
+      {
+        name: "Missing values",
+        status: dataset.ready && dataset.missingValueCount === 0 ? "ok" : dataset.ready ? "warning" : "error",
+        statusLabel: dataset.ready ? String(dataset.missingValueCount) : "Not checked",
+        detail: dataset.ready ? `Missing cells across the loaded local records: ${dataset.missingValueCount}.` : "Local dataset is not loaded.",
+      },
+      {
+        name: "Outcome class balance",
+        status: dataset.ready ? "ok" : "error",
+        statusLabel: dataset.ready ? "Calculated" : "Not checked",
+        detail: classBalance,
+      },
+      {
+        name: "Last federated training update",
+        status: latestUpdate ? "ok" : "pending",
+        statusLabel: latestUpdate ? "Verified" : updatesResult.status === "rejected" ? "Request failed" : "Awaiting update",
+        detail: latestUpdate
+          ? `Round ${latestUpdate.round_id}: ${latestUpdate.num_samples} training samples (${latestUpdate.status}).`
+          : updatesResult.status === "rejected" ? `Coordinator request failed: ${updatesResult.reason.message}` : "No training update receipt is available yet.",
+      },
+      {
+        name: "Held-out test evaluation",
+        status: evaluation?.available ? "ok" : "pending",
+        statusLabel: evaluation?.available ? "Verified" : evaluationResult.status === "rejected" ? "Request failed" : "Awaiting evaluation",
+        detail: evaluation?.available
+          ? `${evaluation.validation_sample_count} test samples reported for round ${evaluation.round_number}.`
+          : evaluationResult.status === "rejected" ? `Coordinator request failed: ${evaluationResult.reason.message}` : "No completed-round evaluation is available yet.",
+      },
+    ];
+    renderValidationTable(this.nodes.validationWorkspace, checks);
+  }
+
+  /** Render per-feature quality calculated from the browser-local Hospital 02 dataset. */
+  async refreshFeatureQuality() {
+    const dataset = this.localDashboard.getQualitySummary();
+    if (!dataset.ready) {
       renderEmpty(
         this.nodes.featureQualityBlock,
-        "No feature quality report yet",
-        `Local validation agent has not supplied feature quality aggregates. (${error.message})`
+        "Hospital 02 dataset not loaded",
+        dataset.error || "The local CSV preview is not available."
       );
       renderStackedBars(this.nodes.featureQualityChart, [], {
-        emptyText: "Feature quality chart will render when approved aggregate feature metrics become available."
+        emptyText: "Load the local CSV preview to calculate feature quality."
       });
+      return;
     }
+
+    const validRows = dataset.rowCount - dataset.invalidRows;
+    renderMetricGrid(this.nodes.featureQualityBlock, [
+      { label: "Dataset scope", value: `${dataset.sampleCount} browser CSV preview rows` },
+      { label: "Feature completeness", value: `${dataset.featureQuality.length ? (dataset.featureQuality.reduce((sum, item) => sum + item.validPercent, 0) / dataset.featureQuality.length).toFixed(1) : "0.0"}%` },
+      { label: "Valid vs invalid rows", value: `${validRows} / ${dataset.invalidRows}` },
+      { label: "Missing values", value: String(dataset.missingValueCount) },
+      { label: "Schema compatibility", value: "Passed" },
+      { label: "Validation summary", value: dataset.invalidRows === 0 && dataset.missingValueCount === 0 ? "Passed" : "Warnings" },
+    ]);
+    renderStackedBars(this.nodes.featureQualityChart, dataset.featureQuality, {
+      emptyText: "No local dataset rows are available for feature quality checks."
+    });
   }
 
   /**
@@ -297,16 +429,24 @@ export class PortalController {
 
     try {
       const latest = await this.api.getEvaluationLatest();
-      renderMetricGrid(this.nodes.evaluationLabSummary, [
-        { label: "Accuracy", value: String(latest.accuracy ?? "Unavailable") },
-        { label: "Loss", value: String(latest.loss ?? "Unavailable") },
-        { label: "Validation sample count", value: String(latest.validation_sample_count ?? "Unavailable") },
-        { label: "Model version", value: String(latest.model_version ?? "Unavailable") },
-        { label: "Round number", value: String(latest.round_number ?? "Unavailable") },
-        { label: "Evaluation timestamp", value: formatTimestamp(latest.evaluation_timestamp) }
-      ]);
+      if (!latest.available) {
+        renderEmpty(
+          this.nodes.evaluationLabSummary,
+          "Awaiting first completed round",
+          latest.reason || "Hospital 02 will report its local held-out test metrics after the global model is aggregated."
+        );
+      } else {
+        renderMetricGrid(this.nodes.evaluationLabSummary, [
+          { label: "Accuracy", value: `${(latest.accuracy * 100).toFixed(2)}%` },
+          { label: "Loss", value: String(latest.loss) },
+          { label: "Local test samples", value: String(latest.validation_sample_count) },
+          { label: "Model version", value: `v${latest.model_version}` },
+          { label: "Round number", value: String(latest.round_number) },
+          { label: "Evaluation timestamp", value: formatTimestamp(latest.evaluation_timestamp) }
+        ]);
+      }
     } catch (error) {
-      renderEmpty(this.nodes.evaluationLabSummary, "No genuine evaluation result", `Unavailable: ${error.message}.`);
+      renderEmpty(this.nodes.evaluationLabSummary, "Coordinator evaluation unavailable", error.message);
     }
 
     try {
@@ -391,8 +531,8 @@ export class PortalController {
       if (!Array.isArray(payload.events) || payload.events.length === 0) {
         renderEmpty(
           this.nodes.timelineBlock,
-          "Timeline is empty",
-          "No verified dataset validation, model metadata, local evaluation, warning, or failure events were returned."
+          "No coordinator events recorded yet",
+          "Round, update, and evaluation events appear here after the hospital participates in a training round."
         );
         return;
       }
@@ -407,8 +547,8 @@ export class PortalController {
     } catch (error) {
       renderEmpty(
         this.nodes.timelineBlock,
-        "Timeline unavailable",
-        `Unavailable: ${error.message}. Timeline will render only verified source events.`
+        "Coordinator event history unavailable",
+        error.message
       );
     }
   }
@@ -420,6 +560,7 @@ export class PortalController {
    */
   async refreshAll() {
     await this.refreshOverview();
+    await this.refreshTrainingStatus();
     await this.refreshValidation();
     await this.refreshFeatureQuality();
     await this.refreshEvaluation();

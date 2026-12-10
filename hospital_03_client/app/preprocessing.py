@@ -6,9 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.impute import SimpleImputer
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
 
@@ -24,6 +22,7 @@ FEATURE_COLUMNS = [
     "Age",
 ]
 LABEL_COLUMN = "Outcome"
+FEATURE_SCALES = np.array([20, 250, 150, 120, 1000, 80, 3, 120], dtype=np.float32)
 
 
 @dataclass
@@ -38,8 +37,7 @@ class PreprocessedData:
     y_train: np.ndarray
     x_val: np.ndarray
     y_val: np.ndarray
-    imputer: SimpleImputer
-    scaler: StandardScaler
+    feature_scales: np.ndarray
 
 
 def load_dataset(path: str | Path) -> pd.DataFrame:
@@ -51,27 +49,37 @@ def load_dataset(path: str | Path) -> pd.DataFrame:
     return frame
 
 
-def prepare_data(path: str | Path, batch_size: int, validation_ratio: float = 0.2, seed: int = 42) -> PreprocessedData:
-    """Split the CSV data, fit imputation/scaling on training rows, and return tensors/loaders to the trainer."""
-    frame = load_dataset(path)
-    features = frame[FEATURE_COLUMNS].copy()
-    labels = frame[LABEL_COLUMN].astype(np.float32).to_numpy()
+def prepare_data(
+    path: str | Path,
+    batch_size: int,
+    test_path: str | Path | None = None,
+    validation_ratio: float = 0.2,
+    seed: int = 42,
+) -> PreprocessedData:
+    """Prepare a fixed per-hospital train/test split using shared feature scaling."""
+    train_frame = load_dataset(path)
 
-    x_train, x_val, y_train, y_val = train_test_split(
-        features.to_numpy(dtype=np.float32),
-        labels,
-        test_size=validation_ratio,
-        random_state=seed,
-        stratify=labels if len(np.unique(labels)) > 1 else None,
-    )
+    def transform(frame: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        features = frame[FEATURE_COLUMNS].to_numpy(dtype=np.float32)
+        labels = frame[LABEL_COLUMN].to_numpy(dtype=np.float32)
+        if np.isinf(features).any() or not np.isfinite(labels).all():
+            raise ValueError("Dataset contains infinite feature values or invalid labels.")
+        features = np.where(np.isnan(features), 0.0, features)
+        if not np.isin(labels, [0.0, 1.0]).all():
+            raise ValueError("Outcome must contain only binary 0/1 labels.")
+        return features / FEATURE_SCALES, labels
 
-    imputer = SimpleImputer(strategy="median")
-    scaler = StandardScaler()
-
-    x_train = imputer.fit_transform(x_train)
-    x_val = imputer.transform(x_val)
-    x_train = scaler.fit_transform(x_train)
-    x_val = scaler.transform(x_val)
+    x_train, y_train = transform(train_frame)
+    if test_path is None:
+        x_train, x_val, y_train, y_val = train_test_split(
+            x_train,
+            y_train,
+            test_size=validation_ratio,
+            random_state=seed,
+            stratify=y_train if len(np.unique(y_train)) > 1 else None,
+        )
+    else:
+        x_val, y_val = transform(load_dataset(test_path))
 
     train_dataset = TensorDataset(
         torch.tensor(x_train, dtype=torch.float32),
@@ -93,6 +101,5 @@ def prepare_data(path: str | Path, batch_size: int, validation_ratio: float = 0.
         y_train=y_train,
         x_val=x_val,
         y_val=y_val,
-        imputer=imputer,
-        scaler=scaler,
+        feature_scales=FEATURE_SCALES.copy(),
     )

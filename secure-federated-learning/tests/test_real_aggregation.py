@@ -123,6 +123,90 @@ def test_rejects_mismatched_aggregation_inputs():
         robust_aggregate(model, [model], [10], [], threshold=0.8)
 
 
+def test_local_demo_requires_all_three_recent_client_heartbeats(tmp_path):
+    coordinator = make_coordinator(tmp_path)
+
+    with pytest.raises(ValueError, match="All three hospital clients must be connected"):
+        coordinator.start_round(require_all_clients=True)
+
+    for client_id in ("hospital_01", "hospital_02", "hospital_03"):
+        assert coordinator.authenticate_client(client_id, client_id)
+
+    started = coordinator.start_round(require_all_clients=True)
+    assert started["status"] == "started"
+    assert started["expected_clients"] == ["hospital_01", "hospital_02", "hospital_03"]
+    assert started["training_job_id"]
+    status = coordinator.get_training_status()
+    assert status["training_job_id"] == started["training_job_id"]
+    assert status["training_progress"]["required_updates"] == 3
+
+
+def test_hospital_evaluations_produce_weighted_central_metric(tmp_path):
+    coordinator = make_coordinator(tmp_path)
+    initial = coordinator._model_vector()
+    coordinator.start_round()
+    round_id = coordinator.state.current_round
+
+    for index, client_id in enumerate(("hospital_01", "hospital_02", "hospital_03")):
+        result = coordinator.submit_update({
+            "client_id": client_id,
+            "round_id": round_id,
+            "model_version": coordinator.model_version,
+            "num_samples": 10 + index,
+            "update_hash": f"sha256-{client_id}-evaluation-test",
+            "protected_update": (initial + (index + 1) * 0.01).tolist(),
+            "reference_model": initial.tolist(),
+            "timestamp": "2026-11-07T00:00:00Z",
+        })
+        assert result["accepted"] is True, result
+
+    assert coordinator.complete_round("hospital_01", round_id)["status"] == "completed"
+    model_version = coordinator.model_version
+    for client_id, test_samples, accuracy in [
+        ("hospital_01", 20, 0.5),
+        ("hospital_02", 30, 0.75),
+        ("hospital_03", 50, 0.9),
+    ]:
+        report = coordinator.record_evaluation({
+            "client_id": client_id,
+            "round_id": round_id,
+            "model_version": model_version,
+            "test_samples": test_samples,
+            "accuracy": accuracy,
+            "loss": 0.4,
+        })
+        assert report["accepted"] is True
+
+    metrics = coordinator.monitoring_metrics()
+    assert metrics["central"]["available"] is True
+    assert metrics["central"]["accuracy"] == pytest.approx(0.775)
+    assert metrics["central"]["test_samples"] == 100
+    assert len(metrics["per_hospital"]) == 3
+
+
+def test_update_review_exposes_metadata_not_model_vectors(tmp_path):
+    coordinator = make_coordinator(tmp_path)
+    initial = coordinator._model_vector()
+    coordinator.start_round()
+    result = coordinator.submit_update({
+        "client_id": "hospital_01",
+        "round_id": coordinator.state.current_round,
+        "model_version": coordinator.model_version,
+        "num_samples": 10,
+        "update_hash": "sha256-review-test",
+        "protected_update": (initial + 0.01).tolist(),
+        "reference_model": initial.tolist(),
+        "timestamp": "2026-11-07T00:00:00Z",
+    })
+
+    assert result["accepted"] is True
+    review = coordinator.monitoring_updates("hospital_01")[0]
+    assert review["status"] == "ACCEPTED"
+    assert review["digest_status"] == "Client-submitted; not independently verified"
+    assert "protected_update" not in review
+    assert "model_vector" not in review
+
+
 def test_complete_round_passes_actual_anomaly_scores(tmp_path, monkeypatch):
     coordinator = make_coordinator(tmp_path)
     initial = coordinator._model_vector().copy()

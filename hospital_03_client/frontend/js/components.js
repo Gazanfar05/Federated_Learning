@@ -67,27 +67,27 @@ export function metadataValue(value, className = "") {
 
 /** Display coordinator-reported metadata with explicit unavailable/verification caveats; used by integrity view. */
 export function renderModelManifest(metadata) {
-  const manifest = panel("Model manifest", "Metadata reported by the coordinator; this is not an artifact manifest.");
+  const manifest = panel("Coordinator model fields", "Public training status metadata; model weights remain on the authenticated mTLS route.");
   const rows = [
     ["Model version", metadata?.model_version === undefined ? null : `v${metadata.model_version}`],
     ["Round number", metadata?.round_id],
     ["Architecture", metadata?.architecture],
     ["Parameter count", metadata?.parameter_count?.toLocaleString?.()],
-    ["Artifact availability", "No artifact retrieval endpoint"],
-    ["Reported digest field", metadata?.update_hash],
-    ["Locally computed digest", "Not available — artifact bytes were not retrieved"],
+    ["Artifact delivery", "Authenticated mTLS client route"],
+    ["Coordinator-reported model digest", metadata?.model_digest],
+    ["Locally computed digest", "Not calculated in this browser"],
   ];
   manifest.body.append(definitionList(rows.map(([name, value]) => [
     name,
-    value === null || value === undefined ? "Unavailable" : String(value),
-    name === "Reported digest field" ? "mono digest-value" : "",
+    value === null || value === undefined ? "Not reported" : String(value),
+    name === "Coordinator-reported model digest" ? "mono digest-value" : "",
   ])));
 
   const note = element("div", "notice notice-amber");
   append(
     note,
     element("span", "notice-mark", "!"),
-    element("p", "", "Verification not performed. The coordinator's digest field is metadata only; no model bytes or trusted expected digest are available to compare."),
+    element("p", "", "The digest is coordinator-reported metadata. This browser does not download the protected model bytes or claim independent signature verification."),
   );
   manifest.body.append(note);
   return manifest.wrapper;
@@ -95,7 +95,7 @@ export function renderModelManifest(metadata) {
 
 /** Render supplied sourced events, or an evidence-aware empty state, then append known source availability cards. */
 export function renderAuditTimeline(events = []) {
-  const timeline = panel("Audit timeline", "Structured events are shown only when supplied by a trusted, documented event source.");
+  const timeline = panel("Audit timeline", "Events below come from the coordinator monitoring endpoint; they are not OpenFL lifecycle evidence.");
   if (events.length) {
     const list = element("ol", "timeline-list");
     for (const event of events) list.append(renderAuditEvent(event));
@@ -108,13 +108,18 @@ export function renderAuditTimeline(events = []) {
       empty,
       icon,
       element("h3", "", "No audit events available"),
-      element("p", "", "The current API does not expose structured audit or OpenFL lifecycle events. No events are inferred from model metadata or coordinator health."),
+      element("p", "", "No coordinator events have been recorded for this hospital yet."),
     );
     timeline.body.append(empty);
   }
 
   const sources = element("div", "source-grid");
-  sources.append(sourceCard("Application events", "Unavailable", "No audit-events endpoint is exposed.", "unavailable"));
+  sources.append(sourceCard(
+    "Coordinator events",
+    events.length ? "Available" : "No events yet",
+    "Round, update, and evaluation events from the monitoring API.",
+    events.length ? "success" : "neutral",
+  ));
   sources.append(sourceCard("OpenFL lifecycle", "Unavailable", "No configured lifecycle JSONL source is exposed to this portal.", "unavailable"));
   sources.append(sourceCard("Model transfer evidence", "Not provided", "A lifecycle record alone would not establish transfer or broadcast success.", "neutral"));
   timeline.body.append(sources);

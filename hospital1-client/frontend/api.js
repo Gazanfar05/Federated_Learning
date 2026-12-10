@@ -134,6 +134,16 @@ const HospitalApi = (() => {
     return request('/monitoring/metrics');
   }
 
+  /** Request sanitized update reviews for this hospital only. */
+  async function getMonitoringUpdates() {
+    return request('/monitoring/updates?client_id=hospital_01');
+  }
+
+  /** Request coordinator-sourced event history for this hospital only. */
+  async function getMonitoringEvents() {
+    return request('/monitoring/events?client_id=hospital_01');
+  }
+
   /** Request privacy monitoring data; fetchAll stores the normalized result. */
   async function getMonitoringPrivacy() {
     return request('/monitoring/privacy');
@@ -142,6 +152,15 @@ const HospitalApi = (() => {
   /** Request anomaly data; fetchAll stores the normalized result. */
   async function getMonitoringAnomalies() {
     return request('/monitoring/anomalies');
+  }
+
+  /** Request a transient prediction from the current global model using feature-only inputs. */
+  async function predictDiabetes(features) {
+    return request('/training/predict', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: features,
+    });
   }
 
   return {
@@ -154,7 +173,10 @@ const HospitalApi = (() => {
     getMonitoringClients,
     getMonitoringRound,
     getMonitoringMetrics,
+    getMonitoringUpdates,
+    getMonitoringEvents,
     getMonitoringPrivacy,
     getMonitoringAnomalies,
+    predictDiabetes,
   };
 })();

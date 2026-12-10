@@ -122,6 +122,8 @@ function wireSettings(controller, settings) {
  */
 function bindRetryButtons(controller) {
   document.getElementById("refreshAllBtn")?.addEventListener("click", () => controller.refreshAll());
+  document.getElementById("startLocalTrainingBtn")?.addEventListener("click", () => controller.startLocalTraining());
+  document.getElementById("predictionForm")?.addEventListener("submit", (event) => controller.predictDiabetes(event));
   document.getElementById("retryLatestEval")?.addEventListener("click", () => controller.refreshOverview());
   document.getElementById("retryValidationHistory")?.addEventListener("click", () => controller.refreshOverview());
   document.getElementById("retryValidationBtn")?.addEventListener("click", () => controller.refreshValidation());
@@ -149,11 +151,11 @@ function bindRetryButtons(controller) {
 async function init() {
   bindNavigation();
   const localDashboard = new LocalDashboard();
-  localDashboard.init();
+  await localDashboard.init();
 
   const settings = loadSettings();
   const api = new Hospital02ApiService(settings);
-  const controller = new PortalController(api, settings);
+  const controller = new PortalController(api, settings, localDashboard);
 
   wireSettings(controller, settings);
   bindRetryButtons(controller);

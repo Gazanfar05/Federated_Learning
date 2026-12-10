@@ -31,7 +31,7 @@
 
       <div class="privacy-note panel">
         <h2>Privacy Boundary</h2>
-        <p>Hospital 02 patient records stay local to this client. Row-level data is shown only in the Hospital 02 database page and is not sent to the central server.</p>
+        <p>Saved Hospital 02 patient records stay local. The separate demo diabetes check sends only explicitly entered feature values to the coordinator for transient inference; use synthetic values only.</p>
       </div>
     </aside>
 
@@ -86,7 +86,7 @@
             </article>
             <article class="panel">
               <div class="panel-head">
-                <h3>Dataset Validation History</h3>
+                <h3>Recent Coordinator Activity</h3>
                 <button id="retryValidationHistory" class="inline-btn" type="button">Retry</button>
               </div>
               <div id="validationHistoryBlock"></div>
@@ -100,6 +100,7 @@
               <h3>Validation Workspace</h3>
               <button id="retryValidationBtn" class="inline-btn" type="button">Retry</button>
             </div>
+            <p class="section-description">Local checks are calculated from the browser CSV preview. Federated training and held-out test counts come from coordinator receipts.</p>
             <div id="validationWorkspace"></div>
           </article>
         </section>
@@ -110,6 +111,7 @@
               <h3>Feature Quality Report</h3>
               <button id="retryFeatureBtn" class="inline-btn" type="button">Retry</button>
             </div>
+            <p class="section-description">Feature checks describe the browser CSV preview, not the expanded federated train/test partitions.</p>
             <div id="featureQualityBlock"></div>
             <div id="featureQualityChart" class="chart-wrap"></div>
           </article>
@@ -171,6 +173,22 @@
               </div>
             </div>
             <p class="local-data-note">New records are saved in this browser under Hospital 02's local storage key; the source CSV is unchanged. Demonstration only—do not enter identifiable patient data.</p>
+            <article class="panel">
+              <div class="panel-head"><h3>New Patient Diabetes Check</h3><span class="badge badge-neutral">Global model · demo only</span></div>
+              <p class="section-description">Enter the eight clinical features to get a positive/negative result from the current federated model. This sends only the entered feature values to the coordinator API for inference; they are not saved. Use synthetic data only—this is not a medical diagnosis.</p>
+              <form id="predictionForm" class="patient-form-grid">
+                <label>Pregnancies<input name="pregnancies" type="number" min="0" max="20" step="1" required /></label>
+                <label>Glucose<input name="glucose" type="number" min="0" max="400" step="1" required /></label>
+                <label>Blood Pressure<input name="blood_pressure" type="number" min="0" max="250" step="1" required /></label>
+                <label>Skin Thickness<input name="skin_thickness" type="number" min="0" max="100" step="1" required /></label>
+                <label>Insulin<input name="insulin" type="number" min="0" max="1000" step="1" required /></label>
+                <label>BMI<input name="bmi" type="number" min="0" max="100" step="0.1" required /></label>
+                <label>Diabetes Pedigree Function<input name="diabetes_pedigree_function" type="number" min="0" max="3" step="0.001" required /></label>
+                <label>Age<input name="age" type="number" min="1" max="120" step="1" required /></label>
+                <button id="predictDiabetesBtn" class="action-btn" type="submit">Check Diabetes</button>
+              </form>
+              <div id="predictionResult" class="info-state" role="status" aria-live="polite"></div>
+            </article>
             <div id="patientDataError" class="error-state" role="alert" hidden></div>
             <div class="table-scroll" tabindex="0" aria-label="Scrollable Hospital 02 patient records">
               <table class="patient-table">
@@ -196,72 +214,32 @@
           </article>
         </section>
 
-        <section id="page-training" class="page" aria-label="Hospital 02 Local Training">
+        <section id="page-training" class="page" aria-label="Hospital 02 Federated Training">
           <article class="panel training-panel">
             <div class="panel-head">
               <div>
-                <h3>Local Training and Central Communication</h3>
-                <p class="section-description">Hospital 02 local workflow demonstration</p>
+                <h3>Coordinator Round Status</h3>
+                <p class="section-description">Live coordinator status; any hospital portal can start a shared round for all connected clients.</p>
               </div>
-              <span class="badge badge-warn">Frontend demonstration</span>
+              <span id="trainingStatusFreshness" class="badge badge-neutral">Loading</span>
             </div>
-            <div class="demo-notice">
-              <strong>Demonstration only</strong>
-              <p>This browser workflow does not train a model or send a transfer. The central update API requires Hospital 02's mTLS client identity and a genuine protected model update; this frontend does not hold client keys or create such an update.</p>
-            </div>
-            <div class="workflow-actions">
-              <button id="startTrainingBtn" class="action-btn" type="button" disabled>Start Local Training</button>
-              <button id="sendUpdateBtn" class="action-btn secondary" type="button" disabled>Send Model Update to Central Server</button>
-            </div>
-            <div id="trainingProgress" class="workflow-progress" aria-live="polite" hidden>
-              <div class="progress-label">
-                <strong id="trainingMessage"></strong>
-                <span id="trainingPercent">0%</span>
-              </div>
-              <div class="progress-track" role="progressbar" aria-label="Hospital 02 frontend training demonstration progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                <div id="trainingProgressFill" class="progress-fill"></div>
-              </div>
-            </div>
-            <div id="trainingResult" class="workflow-result" hidden>
-              <div class="result-heading">
-                <strong>LOCAL TRAINING SUCCESSFUL</strong>
-                <span class="badge badge-warn">Frontend demonstration</span>
-              </div>
-              <div class="result-grid">
-                <div class="result-item"><span>Hospital ID</span><strong>Hospital 02</strong></div>
-                <div class="result-item"><span>Dataset records used</span><strong id="trainingRecordCount">—</strong></div>
-                <div class="result-item"><span>Local epochs</span><strong>3</strong></div>
-                <div class="result-item"><span>Model status</span><strong>Not trained</strong></div>
-                <div class="result-item"><span>Training status</span><strong>Demonstration complete</strong></div>
-              </div>
-            </div>
-            <div id="transferProgress" class="workflow-progress" aria-live="polite" hidden>
-              <div class="progress-label">
-                <strong id="transferMessage"></strong>
-                <span id="transferPercent">0%</span>
-              </div>
-              <div class="progress-track" role="progressbar" aria-label="Hospital 02 frontend model transfer demonstration progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                <div id="transferProgressFill" class="progress-fill"></div>
-              </div>
-            </div>
-            <div id="transferResult" class="workflow-result" hidden>
-              <div class="result-heading">
-                <strong>HOSPITAL 02 MODEL UPDATE TRANSFER DEMONSTRATION COMPLETE</strong>
-                <span class="badge badge-warn">Frontend demonstration</span>
-              </div>
-              <p class="transfer-result-note">No model update was transmitted. The central server was not contacted, so delivery and acknowledgement are unconfirmed.</p>
-              <div class="result-grid">
-                <div class="result-item"><span>Sender</span><strong>Hospital 02</strong></div>
-                <div class="result-item"><span>Receiver</span><strong>Central Aggregation Server</strong></div>
-                <div class="result-item"><span>Transfer status</span><strong>Demonstration complete</strong></div>
-                <div class="result-item"><span>Model update status</span><strong>Not received</strong></div>
-              </div>
+            <div id="trainingStatusBlock" aria-live="polite">Loading coordinator round status...</div>
+            <div class="settings-actions">
+              <button id="startLocalTrainingBtn" class="action-btn" type="button" disabled>Start Local Training &amp; Send Update</button>
+              <span id="trainingActionStatus" class="section-description" aria-live="polite">Waiting for coordinator status.</span>
             </div>
           </article>
           <article class="panel activity-panel">
             <div class="panel-head">
-              <h3>Training Activity Log</h3>
-              <span class="badge badge-neutral">Chronological</span>
+              <h3>Coordinator Activity</h3>
+              <span class="badge badge-neutral">Monitoring API</span>
+            </div>
+            <div id="coordinatorActivityLog" class="activity-log" aria-live="polite"></div>
+          </article>
+          <article class="panel activity-panel">
+            <div class="panel-head">
+              <h3>Hospital 02 Browser Activity</h3>
+              <span class="badge badge-neutral">Local only</span>
             </div>
             <div id="trainingActivityLog" class="activity-log" aria-live="polite"></div>
           </article>

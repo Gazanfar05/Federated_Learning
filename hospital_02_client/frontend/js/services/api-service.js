@@ -36,7 +36,21 @@ async function getJson(url, timeoutMs) {
   return response.json();
 }
 
-/** Central and hospital-local read-only endpoint client. */
+/** Send a timed JSON POST and expose coordinator error details to the caller. */
+async function postJson(url, timeoutMs, body) {
+  const response = await withTimeout(fetch(url, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }), timeoutMs);
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload.detail || `HTTP ${response.status}`);
+  }
+  return payload;
+}
+
+/** Central and hospital-local API client. */
 export class Hospital02ApiService {
   /**
    * @param {object} settings Browser settings loaded from localStorage/configuration.
@@ -92,15 +106,22 @@ export class Hospital02ApiService {
     return getJson(this.centralUrl("/training/status"), this.settings.requestTimeoutMs);
   }
 
+  /** Start one shared round that requires all configured hospital clients. */
+  async startLocalTrainingRound() {
+    return postJson(this.centralUrl("/training/local/start-round"), this.settings.requestTimeoutMs, {});
+  }
+
+  /** Send feature-only synthetic input for transient global-model inference. */
+  async predictDiabetes(features) {
+    return postJson(this.centralUrl("/training/predict"), this.settings.requestTimeoutMs, features);
+  }
+
   /**
    * Fetch current central model metadata for the configured hospital identity.
    * @returns {Promise<object>} Model version/round response used by refreshOverview.
    */
   async getModelCurrent() {
-    return getJson(
-      this.centralUrl(`/training/model?client_id=${encodeURIComponent(hospitalConfig.hospitalId)}`),
-      this.settings.requestTimeoutMs
-    );
+    return this.getTrainingStatus();
   }
 
   /**
@@ -109,6 +130,17 @@ export class Hospital02ApiService {
    */
   async getMonitoringClients() {
     return getJson(this.centralUrl("/monitoring/clients"), this.settings.requestTimeoutMs);
+  }
+
+  /**
+   * Fetch sanitized update receipts for this hospital from the coordinator.
+   * @returns {Promise<object>} Review metadata without model vectors.
+   */
+  async getUpdateReviews() {
+    return getJson(
+      this.centralUrl(`/monitoring/updates?client_id=${encodeURIComponent(hospitalConfig.hospitalId)}`),
+      this.settings.requestTimeoutMs
+    );
   }
 
   /**
@@ -152,11 +184,28 @@ export class Hospital02ApiService {
    * @returns {Promise<object>} Evaluation summary consumed by refreshOverview/refreshEvaluation.
    */
   async getEvaluationLatest() {
-    const url = this.localUrl("/evaluation/latest");
-    if (!url) {
-      throw new Error("Local validation agent URL is not configured");
-    }
-    return getJson(url, this.settings.requestTimeoutMs);
+    const metrics = await getJson(this.centralUrl("/monitoring/metrics"), this.settings.requestTimeoutMs);
+    const evaluation = metrics.per_hospital?.[hospitalConfig.hospitalId];
+    return evaluation
+      ? {
+          accuracy: evaluation.accuracy,
+          loss: evaluation.loss,
+          validation_sample_count: evaluation.test_samples,
+          model_version: evaluation.model_version,
+          round_number: evaluation.round_id,
+          evaluation_timestamp: evaluation.evaluated_at,
+          available: true,
+        }
+      : {
+          accuracy: null,
+          loss: null,
+          validation_sample_count: null,
+          model_version: metrics.model_version,
+          round_number: metrics.round_id,
+          evaluation_timestamp: null,
+          available: false,
+          reason: metrics.reason || "Waiting for this hospital's first completed-round evaluation.",
+        };
   }
 
   /**
@@ -164,11 +213,19 @@ export class Hospital02ApiService {
    * @returns {Promise<object>} History records consumed by refreshEvaluation.
    */
   async getEvaluationHistory() {
-    const url = this.localUrl("/evaluation/history");
-    if (!url) {
-      throw new Error("Local validation agent URL is not configured");
-    }
-    return getJson(url, this.settings.requestTimeoutMs);
+    const metrics = await getJson(this.centralUrl("/monitoring/metrics"), this.settings.requestTimeoutMs);
+    const records = (metrics.history || [])
+      .map((round) => round.per_hospital?.[hospitalConfig.hospitalId])
+      .filter(Boolean)
+      .map((evaluation) => ({
+        accuracy: evaluation.accuracy,
+        loss: evaluation.loss,
+        validation_sample_count: evaluation.test_samples,
+        model_version: evaluation.model_version,
+        round_number: evaluation.round_id,
+        evaluation_timestamp: evaluation.evaluated_at,
+      }));
+    return { records };
   }
 
   /**
@@ -192,10 +249,17 @@ export class Hospital02ApiService {
    * @returns {Promise<object>} Event collection consumed by refreshHistory.
    */
   async getTimelineEvents() {
-    const url = this.localUrl("/timeline/events");
-    if (!url) {
-      throw new Error("Local validation agent URL is not configured");
-    }
-    return getJson(url, this.settings.requestTimeoutMs);
+    const payload = await getJson(
+      this.centralUrl(`/monitoring/events?client_id=${encodeURIComponent(hospitalConfig.hospitalId)}`),
+      this.settings.requestTimeoutMs
+    );
+    return {
+      events: (payload.events || []).map((event) => ({
+        type: event.event_type,
+        status: event.event_type === "update_accepted" ? "Accepted" : "Recorded",
+        timestamp: event.timestamp,
+        message: [event.client_id, event.reason, event.update_hash].filter(Boolean).join(" · "),
+      })),
+    };
   }
 }
